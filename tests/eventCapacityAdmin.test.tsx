@@ -53,7 +53,7 @@ it.each([
 ])('respects the selected occurrence of 02:30 when saving with offset %s', async (utcOffset, expected) => {
   const storedStart = new Date('2026-10-25T00:30:27.456Z');
   await updateEvent('event', 2, { ...values, startsAt: '2026-10-25T02:30', utcOffset }, storedStart);
-  expect(mocks.invoke).toHaveBeenCalledWith(expect.objectContaining({ event: expect.objectContaining({ startsAt: expected }) }));
+  expect(mocks.invoke.mock.lastCall?.[0]).toMatchObject({ event: { startsAt: expected } });
 });
 
 it('shows public pricing with whole-crown constraints and retains the amount through agreement mode', async () => {
