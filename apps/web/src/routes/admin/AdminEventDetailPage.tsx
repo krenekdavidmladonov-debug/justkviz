@@ -240,7 +240,7 @@ function EventDetail({ eventId }: { eventId: string | undefined }) {
 
       <section className="event-section event-evening-summary" aria-label="Příprava večera">
         <dl>
-          <div><dt>Termín</dt><dd>{eventDateLabel(event)}</dd></div>
+          <div><dt>Termín</dt><dd>{admin ? <a href="#event-starts-at">{eventDateLabel(event)}</a> : eventDateLabel(event)}</dd></div>
           <div><dt>Kvíz pro tuto akci</dt><dd>{locked ? `${locked.quizTitle} · verze ${locked.quizRevision}` : 'Zatím nevybrán'}</dd></div>
           <div><dt>Týmy</dt><dd>{event.acceptedTeams} / {event.teamCapacity} · volno {capacity.freeTeams ?? "—"}</dd></div><div><dt>Zveřejnění</dt><dd>{event.registrationPublished ? "Zveřejněno" : "Nezveřejněno"}</dd></div>
           <div><dt>Registrace</dt><dd>{registration.label}</dd></div>
@@ -301,7 +301,7 @@ function EventDetail({ eventId }: { eventId: string | undefined }) {
       }} />}
 
       <section className="event-section" id="event-edit">
-        {admin ? <EventForm values={values} live={quizState.hasActiveSession} pending={pending || conflict} submitLabel="Uložit změny" onChange={setValues} onSubmit={() => void runAction(() => updateEvent(event.id, event.revision, values), 'Změny akce byly uloženy.')} /> : (
+        {admin ? <EventForm values={values} live={quizState.hasActiveSession} pending={pending || conflict} submitLabel="Uložit změny" onChange={setValues} onSubmit={() => void runAction(() => updateEvent(event.id, event.revision, values, event.startsAt), 'Změny akce byly uloženy.')} /> : (
           <dl className="event-readonly-grid"><div><dt>Místo</dt><dd>{event.venue.name}</dd></div><div><dt>Veřejná lokalita</dt><dd>{event.venue.publicLocation}</dd></div><div><dt>Cena akce</dt><dd>{eventPriceLabel(event.pricing)}</dd></div><div><dt>Kapacita týmů</dt><dd>{event.teamCapacity}</dd></div><div><dt>Velikost týmu</dt><dd>{event.teamSizeMin}–{event.teamSizeMax}</dd></div></dl>
         )}
       </section>

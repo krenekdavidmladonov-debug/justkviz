@@ -158,7 +158,7 @@ it('keeps loading the new event when an earlier event save finishes', async () =
   await act(async () => {
     host.querySelector('form.event-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   });
-  expect(updateEvent).toHaveBeenCalledWith(record().id, record().revision, expect.anything());
+  expect(updateEvent).toHaveBeenCalledWith(record().id, record().revision, expect.anything(), record().startsAt);
   await act(async () => router.navigate('/admin/events/other'));
   expect(host.textContent).toContain('Načítám detail akce');
   await act(async () => resolveSave({ eventId: record().id, revision: 3, lifecycleStatus: 'draft', registrationStatus: 'closed' }));

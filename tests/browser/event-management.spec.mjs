@@ -8,6 +8,64 @@ const origin = process.env.EVENT_QA_ORIGIN ?? (process.env.EVENT_QA_STAGING ? 'h
 if(process.env.EVENT_QA_ORIGIN && process.env.EVENT_QA_ORIGIN !== 'http://127.0.0.1:5199') throw Error('Only exact candidate preview is allowed');
 const identity = async () => process.env.EVENT_QA_STAGING ? (await import('../../tools/event-management/qa-identity.mjs')).cloudQaIdentity() : editorIdentity();
 
+for (const [day, utc, zone] of [
+  ['2026-12-03', '17:30', 'Europe/Prague'],
+  ['2026-12-19', '17:30', 'Europe/Prague'],
+  ['2026-07-03', '16:30', 'America/New_York'],
+]) {
+  test(`event start survives create, reload and an unrelated edit on ${day}`, async ({ browser }) => {
+    const person = await editorIdentity();
+    const context = await browser.newContext({ baseURL: origin, timezoneId: zone });
+    await localOnly(context);
+    try {
+      const page = await context.newPage();
+      await page.goto('/admin/login');
+      await page.getByLabel('E-mail', { exact: true }).fill(person.email);
+      await page.getByLabel('Heslo', { exact: true }).fill(person.password);
+      await page.getByRole('button', { name: 'Přihlásit se', exact: true }).click();
+      await expect(page).toHaveURL(/\/admin$/);
+
+      const wallTime = day + 'T18:30';
+      const instant = day + 'T' + utc + ':00.000Z';
+      await page.clock.setFixedTime(new Date(day + 'T09:00:00Z'));
+      await page.goto('/admin/events/new');
+      await page.getByLabel('Název akce', { exact: true }).fill('Test termínu ' + day);
+      const start = page.getByLabel('Datum a čas v Praze', { exact: true });
+      await start.fill(wallTime);
+      await page.getByLabel('Místo', { exact: true }).fill('Sál');
+      await page.getByLabel('Veřejné upřesnění místa').fill('Praha');
+      await page.getByRole('button', { name: 'Vytvořit akci', exact: true }).click();
+      await expect(page).toHaveURL(/\/admin\/events\/event_[0-9a-f]{64}$/);
+      const event = person.db.collection('events').doc(page.url().split('/').at(-1));
+      const savedStart = async () => (await event.get()).get('startsAt').toDate().toISOString();
+      expect(await savedStart()).toBe(instant);
+
+      // Older records can carry seconds that the minute-resolution control cannot display.
+      const stored = day === '2026-12-03' ? instant.replace(':00.000Z', ':27.456Z') : instant;
+      if (stored !== instant) await event.update({ startsAt: new Date(stored) });
+      await expect(start).toHaveValue(wallTime);
+      await Promise.all([
+        page.waitForResponse(response => response.url().endsWith('/listRefereeAccess') && response.request().method() === 'POST'),
+        page.reload(),
+      ]);
+      await expect(start).toHaveValue(wallTime);
+      const expiry = page.getByLabel('Platnost přístupu rozhodčího do', { exact: true });
+      const nextDay = new Date(Date.parse(instant) + 86400000).toISOString().slice(0, 10);
+      if (zone === 'Europe/Prague') await expect(expiry).toHaveValue(nextDay + 'T06:00');
+      await page.getByRole('region', { name: 'Příprava večera' }).getByRole('link', { name: /18:30/ }).click();
+      await expect(start).toBeFocused();
+      if (day !== '2026-12-19') await page.getByLabel('Popis akce').fill('Změna popisu');
+      await page.getByRole('button', { name: 'Uložit změny', exact: true }).click();
+      await expect(page.getByText('Změny akce byly uloženy.')).toBeVisible();
+      expect(await savedStart()).toBe(stored);
+      await expect(start).toHaveValue(wallTime);
+    } finally {
+      await context.close();
+      await person.dispose();
+    }
+  });
+}
+
 test('normal UI: create, edit, two-window conflict, team, cancellation, archive, trash, restore and real deletion', async ({ browser }) => {
   const person = await identity(), context = await browser.newContext({ baseURL: origin, viewport: { width: 1366, height: 900 }, timezoneId: 'America/New_York' });
   await localOnly(context);
