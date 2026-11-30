@@ -37,7 +37,7 @@ export function EventForm({ values, pending, submitLabel, pendingLabel = 'Uklád
       </label>
       <label className="form-field">
         <span>Datum a čas v Praze</span>
-        <input required type="datetime-local" value={values.startsAt} onChange={(event) => update('startsAt', event.target.value)} />
+        <input id="event-starts-at" name="startsAt" required type="datetime-local" value={values.startsAt} onChange={(event) => update('startsAt', event.target.value)} />
       </label>
       <label className="form-field">
         <span>Europe/Prague · při opakovaném čase</span><select value={values.utcOffset ?? ''} onChange={event => update('utcOffset', event.target.value)}><option value="">Automaticky</option><option value="+02:00">Letní čas (UTC+2)</option><option value="+01:00">Zimní čas (UTC+1)</option></select>

@@ -5,12 +5,16 @@ import { getFirebaseServices } from '../../services/firebase/client';
 import type { EventFormValues, EventMutationResponse } from './types';
 import { eventFormPricing } from './eventPricing';
 
-function eventPayload(values: EventFormValues): Record<string, unknown> {
+function eventPayload(values: EventFormValues, storedStart?: Date): Record<string, unknown> {
+  const selectedInstant = pragueInstant(values.startsAt, values.utcOffset);
+  const storedInstant = storedStart?.toISOString();
+  // Compare UTC minutes so both occurrences of a repeated Prague hour remain selectable.
+  const sameMinute = storedInstant?.slice(0, 16) === selectedInstant.slice(0, 16);
   return {
     title: values.title,
     pricing: eventFormPricing(values),
     description: values.description ?? '',
-    startsAt: pragueInstant(values.startsAt, values.utcOffset),
+    startsAt: sameMinute ? storedInstant : selectedInstant,
     timeZone: 'Europe/Prague',
     venue: { name: values.venueName, publicLocation: values.publicLocation },
     teamCapacity: values.teamCapacity,
@@ -33,10 +37,10 @@ export const createEvent = (values: EventFormValues, requestId?: string) => invo
   event: eventPayload({ ...values, peopleCapacity: values.teamCapacity * Math.min(4, values.teamSizeMax) }),
 });
 
-export const updateEvent = (eventId: string, revision: number, values: EventFormValues) => invoke('updateEvent', {
+export const updateEvent = (eventId: string, revision: number, values: EventFormValues, storedStart?: Date) => invoke('updateEvent', {
   eventId,
   expectedRevision: revision,
-  event: eventPayload(values),
+  event: eventPayload(values, storedStart),
 });
 
 export const cancelEvent = (eventId: string, revision: number) => invoke('cancelEvent', {

@@ -86,7 +86,7 @@ test('organizer issues private QR, referee scores, corrections survive and revoc
   await page.getByRole('combobox', { name: 'Kvíz', exact: true }).selectOption(refereeQuizId); await page.getByRole('button', { name: 'Připravit ke hraní', exact: true }).click(); await expect(page.getByText('Kvíz je připraven ke hraní.')).toBeVisible();
   const panel = page.getByRole('region', { name: 'Přístupy rozhodčích', exact: true });
   await panel.getByLabel('Označení rozhodčího').fill('Rozhodčí browser');
-  const expiry = new Date(await panel.getByLabel('Platnost přístupu do').inputValue());
+  const expiry = new Date(await panel.getByLabel('Platnost přístupu rozhodčího do').inputValue());
   const expiresInZone = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Prague', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(expiry);
   expect(expiresInZone).toBe('06:00');
   expect(expiry.getTime()).toBeGreaterThan(Date.now());
