@@ -65,6 +65,11 @@ Trvalý stav je omezen na 25 MiB včetně rezervy 128 KiB na metadata. Výsledek
 proto musí být menší než 24,875 MiB. Dočasný `scratch/` je oddělený pracovní
 prostor ohraničený existujícím workerem: zdroje celkem nejvýše 200 MiB, výsledek
 nejvýše 25 MiB, výřez nejvýše 180 sekund a celý proces nejvýše 420 sekund.
+Pokud vybrané stopy dohromady přesahují 200 MiB nebo jejich velikost není známá,
+pomocník načte časový index MP4 a stáhne jen části obrazu a zvuku potřebné
+pro zadaný střih. Do stejného limitu se počítá i index a předchozí segment
+potřebný k dekódování. Zdroj musí poskytovat indexované stopy a podporovat
+stahování po rozsazích bajtů.
 Pracovní soubory se vždy uklidí; po tvrdém ukončení se při dalším startu mažou
 pouze ověřené vlastní adresáře `clip-*`. Neznámá položka nebo junction cleanup
 zastaví. V takovém případě pomocníka ukončete a prověřte soukromou složku.
