@@ -3,6 +3,11 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { mapEditorSlide, parseQuizAsset, scopeAllows, youtubeVideoId, type Membership } from '@filmovy-kviz/quiz-domain';
 import type { DriveFileReference } from './files.js';
 
+export const localMediaFailureCodes = ['source-too-large', 'output-too-large', 'deadline-exceeded', 'source-unavailable', 'format-unavailable', 'network', 'invalid-media', 'process-failed'] as const;
+export type LocalMediaFailureCode = typeof localMediaFailureCodes[number];
+export const isLocalMediaFailureCode = (value: unknown): value is LocalMediaFailureCode => typeof value === 'string' && localMediaFailureCodes.includes(value as LocalMediaFailureCode);
+export const retryableLocalMediaFailure = (code: string): boolean => ['processing-failed', 'network', 'deadline-exceeded', 'process-failed'].includes(code);
+
 export const driveImportFields = ['mediaSource', 'questionImage', 'answerImage', 'backgroundImage'] as const;
 export type DriveImportField = typeof driveImportFields[number];
 export type DriveImportKind = 'image' | 'audio' | 'video';
@@ -22,7 +27,7 @@ export interface DriveImportJob extends DriveImportLocator {
   folderId: string; accountPermissionId: string; authValidAfter: number; source: DriveImportSource; sourceFingerprint: string; sourceQuizRevision: number;
   status: 'queued' | 'processing' | 'ready' | 'failed' | 'stale'; createdAt: number; updatedAt: number; attempt: number;
   lease?: { id: string; expiresAt: number }; fileId?: string; output?: DriveImportOutput; assetId?: string;
-  errorCode?: 'processing-failed' | 'invalid-output' | 'artifact-changed' | 'source-changed' | 'connection-changed' | 'membership-changed';
+  errorCode?: LocalMediaFailureCode | 'processing-failed' | 'invalid-output' | 'artifact-changed' | 'source-changed' | 'connection-changed' | 'membership-changed';
 }
 export interface DriveImportAsset {
   quizId: string; assetId: string; kind: DriveImportKind; contentType: string; size: number; status: 'ready';
@@ -57,7 +62,7 @@ export interface DriveImportStore {
   /** All reads precede buffered writes; this is one Firestore transaction, never a browser-backed store. */
   run<T>(ownerUid: string, target: DriveImportTarget, handler: (view: DriveImportView) => Promise<T>): Promise<T>;
 }
-export interface DriveImportStatus { jobId: string; status: DriveImportJob['status']; execution?: 'local'; reference?: string; errorCode?: DriveImportJob['errorCode'] }
+export interface DriveImportStatus { jobId: string; status: DriveImportJob['status']; execution?: 'local'; reference?: string; errorCode?: DriveImportJob['errorCode']; retryPending?: true }
 
 export const importDigest = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const sourceFingerprint = (source: DriveImportSource): string => importDigest(source);

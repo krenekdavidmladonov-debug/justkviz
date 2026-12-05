@@ -259,3 +259,33 @@ test('probe validation rejects signature-only substitutes, wrong codecs, extra s
     { ...probe, streams: [...probe.streams, { codec_type: 'subtitle' }] }, { ...probe, streams: [{ ...probe.streams[0], width: 1920 }, probe.streams[1]] },
     { ...probe, streams: [{ ...probe.streams[0], codec_name: 'vp9' }, probe.streams[1]] }]) expect(() => localProbeDuration(source, input)).toThrow();
 });
+
+test.each(['source-too-large', 'output-too-large', 'source-unavailable', 'format-unavailable', 'invalid-media', 'network', 'deadline-exceeded', 'process-failed'] as const)('stores safe local failure %s and retries only transient errors', async reason => {
+  const f = fixture(), paired = await f.pair(); await f.queue();
+  const { job } = await localCompanionRuntimePorts.claim(paired.token);
+  const status = await localCompanionRuntimePorts.fail(paired.token, job!.jobId, job!.leaseId, 'processing-failed', reason);
+  expect(status).toMatchObject({ status: 'failed', errorCode: reason });
+  const retry = ['network', 'deadline-exceeded', 'process-failed'].includes(reason);
+  expect(f.records.get('driveMediaJobs/' + job!.jobId)).toMatchObject({ localRetry: retry });
+  const forEditor = await f.service.status({ ...quizTarget, jobId: job!.jobId });
+  expect(forEditor.errorCode).toBe(reason);
+  expect(forEditor.retryPending).toBe(retry ? true : undefined);
+  expect(status).not.toHaveProperty('retryPending');
+  expect(f.device(paired.deviceId).activeJob).toBeNull();
+  expect((await localCompanionRuntimePorts.claim(paired.token)).job === null).toBe(!retry);
+});
+
+test('accepts legacy fail body with an optional safe reason header and rejects unknown reasons', async () => {
+  const fail = vi.fn().mockResolvedValue({ jobId: 'a'.repeat(64), status: 'failed' });
+  const handler = companionHandler({ enabled: vi.fn(), pair: vi.fn(), claim: vi.fn(), complete: vi.fn(), fail });
+  const token = 'a'.repeat(64) + '.' + 'b'.repeat(43), leaseId = '00000000-0000-0000-0000-000000000000';
+  const body = { action: 'fail', jobId: 'a'.repeat(64), leaseId, code: 'processing-failed' };
+  for (const reason of [undefined, 'network', 'https://private.invalid/?token=SECRET']) {
+    let status = 200;
+    const response = { set: () => response, status: (value: number) => { status = value; return response; }, json: vi.fn(), end: vi.fn() };
+    const headers: Record<string, string | undefined> = { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'x-justkviz-media-reason': reason };
+    await handler({ method: 'POST', get: name => headers[name], query: {}, body }, response);
+    expect(status).toBe(reason?.startsWith('https:') ? 400 : 200);
+  }
+  expect(fail.mock.calls).toEqual([[token, body.jobId, leaseId, 'processing-failed', undefined], [token, body.jobId, leaseId, 'processing-failed', 'network']]);
+});

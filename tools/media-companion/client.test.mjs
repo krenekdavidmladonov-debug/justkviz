@@ -128,7 +128,9 @@ test('a processing failure sends only the fixed safe code and can retry failure 
   assert.deepEqual(JSON.parse(f.calls[1].body), { action: 'fail', jobId: job().jobId, leaseId: job().leaseId, code: 'processing-failed' });
   await f.client.tick();
   assert.equal(f.state().pending, null);
-  assert.deepEqual(f.reports, ['failed']);
+  assert.deepEqual(f.reports, ['failed', 'failed']);
+  assert.equal(f.calls[1].headers['X-JustKviz-Media-Reason'], 'process-failed');
+  assert.equal(f.calls[2].headers['X-JustKviz-Media-Reason'], 'process-failed');
 });
 
 test('a persisted expired lease is discarded locally without uploading or claiming', async t => {
@@ -220,4 +222,21 @@ test('abort during a bounded clip retains successful bytes without uploading aft
   assert.equal(f.calls.length, 1);
   assert.equal(f.state().pending.failed, false);
   assert.equal((await readFile(f.client.clipFile)).toString(), 'synthetic-finished');
+});
+
+test('new helper completes a failure on the old strict JSON contract and replays its reason after restart', async t => {
+  const reason = 'source-unavailable';
+  const legacyFail = (_url, request) => {
+    assert.deepEqual(JSON.parse(request.body), { action: 'fail', jobId: job().jobId, leaseId: job().leaseId, code: 'processing-failed' });
+    return json({ jobId: job().jobId, status: 'failed', errorCode: 'processing-failed', execution: 'local' });
+  };
+  const f = await fixture(t, { clip: async () => { throw Object.assign(new Error('private title'), { code: reason }); },
+    responses: [json({ job: job() }), new Error('offline'), legacyFail] });
+  await assert.rejects(f.client.tick(), { code: 'network' });
+  assert.equal(f.state().pending.reason, reason);
+  const restarted = new CompanionClient({ store: f.store, fetchImpl: f.fetchImpl, now: () => now, clip: assert.fail });
+  await restarted.tick();
+  assert.equal(f.state().pending, null);
+  assert.equal(f.calls[0].headers['X-JustKviz-Media-Reason'], undefined);
+  for (const request of f.calls.slice(1)) assert.equal(request.headers['X-JustKviz-Media-Reason'], reason);
 });

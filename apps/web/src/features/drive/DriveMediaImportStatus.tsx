@@ -1,4 +1,5 @@
 import type { EditorSlide } from '../editor/types';
+import { driveImportErrorMessage } from './importsApi';
 import type { DriveImportField } from './importsApi';
 import { driveImportFingerprint, type DriveMediaImportEntry } from './useDriveMediaImports';
 
@@ -13,11 +14,12 @@ export function DriveMediaImportStatus({ slide, entries, dirty, onRetry }: {
     {selected.map(entry => {
       const changed = entry.fingerprint !== driveImportFingerprint(slide, entry.field) && !(entry.status === 'ready' && entry.reference === slide[entry.field]);
       const failed = entry.status === 'failed' || entry.status === 'stale';
-      const waiting = entry.execution === 'local' && !failed && entry.status !== 'ready';
+      const waiting = entry.execution === 'local' && (!failed || entry.retryPending) && entry.status !== 'ready';
       return <p key={entry.field} role="status"><strong>{labels[entry.field]}: </strong>
-        {changed ? 'Nová verze se uloží na Disk po uložení změn.' : entry.status === 'ready' ? 'Uloženo na Disk.' : failed ? 'Nepodařilo se uložit na Disk.' : waiting ? entry.status === 'queued' ? 'Čeká na počítač.' : 'Připravuje se na počítači…' : 'Ukládám na Disk…'}
+        {changed ? 'Nová verze se uloží na Disk po uložení změn.' : entry.status === 'ready' ? 'Uloženo na Disk.' : failed ? driveImportErrorMessage(entry.errorCode) : waiting ? entry.status === 'queued' ? 'Čeká na počítač.' : 'Připravuje se na počítači…' : 'Ukládám na Disk…'}
+        {!changed && entry.retryPending && <> Pomocník převod automaticky zopakuje.</>}
         {!changed && waiting && entry.pollingPaused && <>{' '}Spusťte Windows pomocníka a obnovte stav.{' '}<button type="button" className="text-button" disabled={dirty} onClick={() => onRetry(entry.field)}>Obnovit stav</button></>}
-        {!changed && failed && <>{' '}<button type="button" className="text-button" disabled={dirty} onClick={() => onRetry(entry.field)}>Zkusit znovu</button></>}
+        {!changed && failed && !entry.retryPending && <>{' '}<button type="button" className="text-button" disabled={dirty} onClick={() => onRetry(entry.field)}>Zkusit znovu</button></>}
       </p>;
     })}
     {selected.some(entry => entry.field === 'mediaSource') && <p>Na Disk se ukládá jen zvolený úsek, nejvýše 3 minuty; stejná ukázka se použije při rekapitulaci.</p>}

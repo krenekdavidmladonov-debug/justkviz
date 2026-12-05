@@ -270,3 +270,17 @@ it('uses the actual callable contract and rejects unsafe provider references', a
   await expect(readDriveMediaImport(target, 'job-1')).resolves.toEqual({ jobId: 'job-1', status: 'processing' });
   expect(accessCall).toHaveBeenLastCalledWith('readDriveMediaImport', { ...target, jobId: 'job-1' });
 });
+
+it('shows a matching failed YouTube import in the quiz check without additional reads', async () => {
+  vi.mocked(accessCall).mockResolvedValue({ jobId: 'job-1', status: 'failed', errorCode: 'source-unavailable' });
+  await render(); await save();
+  const calls = vi.mocked(accessCall).mock.calls.length;
+  await click('Zkontrolovat kvíz');
+  await act(async () => vi.advanceTimersByTimeAsync(500));
+  const failures = host.querySelector('[aria-label="Nepřevedené YouTube ukázky"]');
+  expect(failures?.textContent).toContain('Zdrojové video je na YouTube nedostupné');
+  expect(accessCall).toHaveBeenCalledTimes(calls);
+  await change('clipStartSeconds', '0:07');
+  await act(async () => vi.advanceTimersByTimeAsync(500));
+  expect(host.querySelector('[aria-label="Nepřevedené YouTube ukázky"]')).toBeNull();
+});

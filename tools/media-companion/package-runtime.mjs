@@ -6,15 +6,21 @@ import { runtimePins, sha256, verifyExecutable, verifyPortableRuntime } from './
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
 const workerFiles = ['tools/media-worker/clip.mjs', 'tools/media-worker/mp4-section.mjs'];
-const members = ['README.md', 'client.mjs', 'runtime.mjs', 'protected-store.ps1', 'Pair.ps1', 'Start.ps1', 'Install-Logon.ps1', 'Remove-Logon.ps1'];
+const members = ['README.md', 'clip.mjs', 'companion-log.mjs', 'client.mjs', 'runtime.mjs', 'protected-store.ps1', 'Pair.ps1', 'Start.ps1', 'Install-Logon.ps1', 'Remove-Logon.ps1'];
+const ytDirectory = path.dirname(runtimePins[0].source);
 const licenseInputs = [
   ['.tools/node22/LICENSE', 'node-LICENSE.txt'],
   ['.tools/ffmpeg-media/ffmpeg-9.0.2-essentials_build/LICENSE', 'ffmpeg-LICENSE.txt'],
   ['.tools/ffmpeg-media/ffmpeg-9.0.2-essentials_build/README.txt', 'ffmpeg-README.txt'],
-  ['.tools/media-linux/downloads/yt-dlp-LICENSE', 'yt-dlp-LICENSE.txt'],
-  ['.tools/media-linux/downloads/yt-dlp-THIRD_PARTY_LICENSES.txt', 'yt-dlp-THIRD_PARTY_LICENSES.txt'],
-  ['.tools/yt-dlp/SHA2-256SUMS', 'yt-dlp-SHA2-256SUMS.txt'],
+  [path.join(ytDirectory, 'LICENSE'), 'yt-dlp-LICENSE.txt'],
+  [path.join(ytDirectory, 'THIRD_PARTY_LICENSES.txt'), 'yt-dlp-THIRD_PARTY_LICENSES.txt'],
+  [path.join(ytDirectory, 'SHA2-256SUMS'), 'yt-dlp-SHA2-256SUMS.txt'],
 ];
+
+export function matchesReleaseChecksum(sums, sha256) {
+  const lines = sums.split(/\r?\n/u).filter(line => / [ *]yt-dlp\.exe$/u.test(line));
+  return lines.length === 1 && /^[a-f0-9]{64} [ *]yt-dlp\.exe$/u.test(lines[0]) && lines[0].slice(0, 64) === sha256;
+}
 
 async function regular(filename) {
   const info = await lstat(filename);
@@ -65,7 +71,7 @@ export async function packageRuntime() {
   for (const [source, name] of licenseInputs) await copy(path.join(repository, source), path.join(destination, 'licenses', name));
   await verifyPortableRuntime(destination);
   const sums = await readFile(path.join(destination, 'licenses/yt-dlp-SHA2-256SUMS.txt'), 'utf8');
-  if (!sums.split(/\r?\n/u).includes(runtimePins[0].sha256 + '  yt-dlp.exe')) throw new Error('release-checksum-mismatch');
+  if (!matchesReleaseChecksum(sums, runtimePins[0].sha256)) throw new Error('release-checksum-mismatch');
   const filenames = [...runtimePins.map(pin => 'bin/' + pin.name), ...members.map(member => 'tools/media-companion/' + member),
     ...workerFiles, 'README.md', 'Pair.ps1', 'Start.ps1', 'Install-Logon.ps1', 'Remove-Logon.ps1', ...licenseInputs.map(([, name]) => 'licenses/' + name)];
   const files = [];

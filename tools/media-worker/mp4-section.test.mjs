@@ -101,7 +101,7 @@ test('errors hide provider URLs and leave an existing destination intact', async
   const f = await fixture(t);
   const privateFetch = async () => { throw new Error(sourceUrl); };
   await assert.rejects(downloadMp4Section(sourceUrl, f.file, 30, 40, 200000, undefined, privateFetch), error => {
-    assert.equal(error.code, 'process-failed'); assert.ok(!String(error).includes('private')); return true;
+    assert.equal(error.code, 'network'); assert.ok(!String(error).includes('private')); return true;
   });
   await downloadMp4Section(sourceUrl, f.file, 30, 40, 200000, undefined, f.fetchImpl);
   const before = await readFile(f.file);
@@ -140,4 +140,36 @@ test('inconsistent total size during media transfer removes the partial destinat
   };
   await assert.rejects(downloadMp4Section(sourceUrl, f.file, 30, 40, 200000, undefined, fetchImpl), error => error.code === 'invalid-media');
   assert.deepEqual(await readdir(f.directory), []);
+});
+
+test('partial byte ranges retry atomically and charge every attempt to the same budget', async t => {
+  const f = await fixture(t);
+  let interrupted = false;
+  const partial = async (...args) => {
+    const response = await f.fetchImpl(...args);
+    if (f.requests.length === 2) {
+      interrupted = true;
+      return new Response(new Uint8Array(100), { status: 206, headers: response.headers });
+    }
+    return response;
+  };
+  const result = await downloadMp4Section(sourceUrl, f.file, 35, 49.8, 200000, undefined, partial);
+  assert.ok(interrupted); assert.equal(f.requests.length, 3);
+  assert.equal(f.requests[1].headers.Range, f.requests[2].headers.Range);
+  assert.equal(result.bytes, 65536 + 100 + 3 * f.media.segments[0].length);
+  assert.deepEqual(await readFile(f.file), Buffer.concat([f.media.init, ...f.media.segments.slice(2, 5)]));
+});
+test('retries transient HTTP failures within the same deadline and only three times', async t => {
+  const f = await fixture(t), controller = new AbortController();
+  let calls = 0;
+  const unavailable = async (_url, options) => {
+    assert.equal(options.signal, controller.signal); calls++;
+    return new Response('', { status: 503 });
+  };
+  await assert.rejects(downloadMp4Section(sourceUrl, f.file, 2, 4, 200000, controller.signal, unavailable), { code: 'network' });
+  assert.equal(calls, 3);
+  calls = 0;
+  const cancelled = async (...args) => { controller.abort(); return unavailable(...args); };
+  await assert.rejects(downloadMp4Section(sourceUrl, f.file, 2, 4, 200000, controller.signal, cancelled), { code: 'deadline-exceeded' });
+  assert.equal(calls, 1);
 });

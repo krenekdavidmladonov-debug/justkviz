@@ -1,4 +1,9 @@
 ﻿$ErrorActionPreference = 'Stop'
+foreach ($location in @($PSScriptRoot, $env:LOCALAPPDATA)) {
+  if ([IO.Path]::GetFullPath($location) -match '[\\/]Packages[\\/][^\\/]+[\\/]LocalCache(?:[\\/]|$)') {
+    throw 'Virtualizovaná složka aplikace Microsoft Store. Spusťte pomocníka ze samostatného Windows PowerShellu mimo Codex a uložte balíček do %LOCALAPPDATA%\Programs\JustKvizMediaCompanion.'
+  }
+}
 $start = Join-Path $PSScriptRoot 'Start.ps1'
 if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'bin\node.exe') -PathType Leaf)) { throw 'Use the prepared portable package.' }
 $startup = [Environment]::GetFolderPath('Startup')

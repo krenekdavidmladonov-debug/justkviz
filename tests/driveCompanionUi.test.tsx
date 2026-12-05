@@ -150,3 +150,37 @@ it('validates companion and import response fields instead of passing secret-sha
   vi.mocked(accessCall).mockResolvedValue({ jobId: 'job-1', status: 'queued', execution: 'untrusted' });
   await expect(readDriveMediaImport({ quizId: 'quiz', slideId: 's', field: 'mediaSource' }, 'job-1')).rejects.toThrow('Neplatný stav');
 });
+
+it.each(['source-too-large', 'output-too-large', 'deadline-exceeded', 'source-unavailable', 'format-unavailable', 'network', 'invalid-media', 'process-failed'] as const)('retains and displays safe conversion reason %s', async errorCode => {
+  const { driveImportErrorMessages } = await import('../apps/web/src/features/drive/importsApi');
+  vi.mocked(accessCall).mockImplementation(name => Promise.resolve(name === 'readDriveConnection' ? connected : { jobId: 'job-1', status: 'failed', execution: 'local', errorCode }));
+  await render(<ImportHarness />); await act(async () => imports.queueSavedSlides([slide]));
+  expect(imports.entries[0]).toMatchObject({ errorCode, status: 'failed' });
+  expect(host.textContent).toContain(driveImportErrorMessages[errorCode]);
+  expect(host.textContent).toContain('Zkusit znovu');
+});
+
+it('follows a scheduled local retry until ready without creating another job', async () => {
+  let reads = 0;
+  vi.mocked(accessCall).mockImplementation(name => {
+    if (name === 'readDriveConnection') return Promise.resolve(connected);
+    if (name === 'requestDriveMediaImport') return Promise.resolve({ jobId: 'job-1', status: 'queued', execution: 'local' });
+    return Promise.resolve(++reads === 1 ? { jobId: 'job-1', status: 'failed', execution: 'local', errorCode: 'network', retryPending: true }
+      : { jobId: 'job-1', status: 'ready', execution: 'local' });
+  });
+  await render(<ImportHarness />); await act(async () => imports.queueSavedSlides([slide]));
+  await act(async () => vi.advanceTimersByTimeAsync(2500));
+  expect(host.textContent).toContain('automaticky zopakuje');
+  expect(host.textContent).not.toContain('Zkusit znovu');
+  await act(async () => vi.advanceTimersByTimeAsync(2500));
+  expect(host.textContent).toContain('Uloženo na Disk');
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('drops an unknown diagnostic and uses the legacy safe error message', async () => {
+  vi.mocked(accessCall).mockImplementation(name => Promise.resolve(name === 'readDriveConnection' ? connected : { jobId: 'job-1', status: 'failed', errorCode: 'PRIVATE_TOKEN_AND_URL' }));
+  await render(<ImportHarness />); await act(async () => imports.queueSavedSlides([slide]));
+  expect(imports.entries[0]?.errorCode).toBeUndefined();
+  expect(host.textContent).toContain('Nepodařilo se uložit na Disk');
+  expect(host.textContent).not.toContain('PRIVATE_TOKEN_AND_URL');
+});

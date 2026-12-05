@@ -80,12 +80,14 @@ export async function downloadMp4Section(url, file, startSeconds, endSeconds, ma
     || endSeconds <= startSeconds || endSeconds > 86400 || endSeconds - startSeconds > 180
     || !Number.isSafeInteger(maxBytes) || maxBytes <= 0 || maxBytes > maximumBytes) throw failure('invalid-input');
   let receivedBytes = 0, totalBytes;
-  async function range(start, end, output) {
+  async function readRange(start, end) {
     aborted(signal);
     if (end - start + 1 > maxBytes - receivedBytes) throw failure('source-too-large');
     let response;
     try {
       response = await fetchImpl(parsed.href, { headers: { Range: `bytes=${start}-${end}`, 'Accept-Encoding': 'identity' }, redirect: 'error', signal });
+      if (response.status === 408 || response.status === 429 || response.status >= 500) throw failure('network');
+      if ([401, 403, 404, 410].includes(response.status)) throw failure('source-unavailable');
       const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') ?? '');
       const encoding = response.headers.get('content-encoding');
       if (response.status !== 206 || !match || (encoding && encoding !== 'identity')
@@ -101,16 +103,24 @@ export async function downloadMp4Section(url, file, startSeconds, endSeconds, ma
         receivedBytes += chunk.byteLength; length += chunk.byteLength;
         if (receivedBytes > maxBytes) throw failure('source-too-large');
         if (length > expected) throw failure();
-        if (output) await output.writeFile(chunk);
-        else chunks.push(Buffer.from(chunk));
+        chunks.push(Buffer.from(chunk));
       }
-      if (length !== expected) throw failure();
-      return output ? undefined : Buffer.concat(chunks, length);
+      if (length !== expected) throw failure('network');
+      return Buffer.concat(chunks, length);
     } catch (error) {
       await response?.body?.cancel().catch(() => {});
       aborted(signal);
-      if (['invalid-media', 'source-too-large'].includes(error?.code)) throw error;
-      throw failure('process-failed');
+      if (['invalid-media', 'source-too-large', 'source-unavailable'].includes(error?.code)) throw error;
+      throw failure('network');
+    }
+  }
+  // A retried range only reaches disk once. Incomplete attempts still consume the byte budget.
+  async function range(start, end) {
+    for (let attempt = 1; ; attempt++) {
+      try { return await readRange(start, end); }
+      catch (error) {
+        if (error.code !== 'network' || attempt >= 3) throw error;
+      }
     }
   }
   let handle, created = false;
@@ -135,7 +145,9 @@ export async function downloadMp4Section(url, file, startSeconds, endSeconds, ma
     handle = await open(file, 'wx', 0o600); created = true;
     for (const part of initialization) { aborted(signal); await handle.writeFile(part); }
     for (let cursor = retained.offset; cursor <= end; cursor += 4 * 1024 * 1024) {
-      await range(cursor, Math.min(end, cursor + 4 * 1024 * 1024 - 1), handle);
+      const bytes = await range(cursor, Math.min(end, cursor + 4 * 1024 * 1024 - 1));
+      aborted(signal);
+      await handle.writeFile(bytes);
     }
     await handle.close(); handle = undefined;
     return { bytes: receivedBytes, seekSeconds: startSeconds - retained.start };
@@ -143,7 +155,7 @@ export async function downloadMp4Section(url, file, startSeconds, endSeconds, ma
     await handle?.close().catch(() => {});
     if (created) await unlink(file).catch(() => {});
     aborted(signal);
-    if (['invalid-input', 'invalid-media', 'source-too-large', 'process-failed'].includes(error?.code)) throw error;
+    if (['invalid-input', 'invalid-media', 'source-too-large', 'source-unavailable', 'network', 'process-failed'].includes(error?.code)) throw error;
     throw failure('process-failed');
   }
 }

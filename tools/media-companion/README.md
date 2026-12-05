@@ -14,16 +14,26 @@ nespouští. Drive přenos a konečné připojení média provádí důvěryhodn
 ```
 
 Výstup: `.local-data/media-companion/` (ignorováno Gitem). Kopírují se pouze
-předem připravené a SHA-256 připnuté Windows nástroje: yt-dlp 2026.08.19,
+předem připravené a SHA-256 připnuté Windows nástroje: yt-dlp 2026.11.23,
 FFmpeg/ffprobe 9.0.2 essentials a Node.js 22.23.2. Chybějící nebo změněný soubor
 balení zastaví. Balíček obsahuje licence, kontrolní součty a
 `runtime-manifest.json`. Při spuštění znovu ověřuje velikosti, SHA-256 a Windows
 x64 hlavičky všech čtyř nástrojů. Žádný runtime se nestahuje ani neaktualizuje.
 Balíček sám neobsahuje token, média, párování ani nastavení spouštění.
 
+## Jak příště aktualizovat yt-dlp
+
+1. Na [oficiálních vydáních yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/latest) vyberte poslední stabilní verzi.
+   Uložte její `yt-dlp.exe` a `SHA2-256SUMS` a ze stejného tagu soubory `LICENSE` a `THIRD_PARTY_LICENSES.txt`
+   do `.tools/yt-dlp/<verze>/`.
+2. Porovnejte `Get-FileHash -Algorithm SHA256 .\yt-dlp.exe` s jediným záznamem pro `yt-dlp.exe` v součtech vydání.
+   Ve Windows pinu v `tools/media-companion/runtime.mjs` upravte cestu, verzi, počet bajtů a SHA-256.
+3. Aktualizujte ověření vydání v `runtime.test.mjs`, spusťte testy pomocníka a výše uvedený offline packager.
+   Nový přenosný balíček předávejte včetně licencí a manifestu. Cloudový worker má samostatné piny.
+
 ## První použití připraveného balíčku
 
-1. Uložte celý adresář na stálé místo v uživatelském profilu; názvy cest mohou
+1. Uložte celý adresář do `%LOCALAPPDATA%\Programs\JustKvizMediaCompanion`. Použijte samostatný Windows PowerShell mimo aplikaci Codex. Balíček i soukromý stav musí být mimo virtualizovanou složku `Packages\…\LocalCache`. Názvy cest mohou
    obsahovat mezery. Uložení na síťové disky nebo do sdílené zapisovatelné složky
    není podporováno.
 2. V Nastavení → Google Disk vytvořte jednorázový párovací kód. Platí pět minut a lze jej použít
@@ -75,8 +85,7 @@ pouze ověřené vlastní adresáře `clip-*`. Neznámá položka nebo junction 
 zastaví. V takovém případě pomocníka ukončete a prověřte soukromou složku.
 
 Síťové chyby opakuje s prodlevou 30 sekund až 5 minut, nečinné dotazování po
-15 sekundách. Výpisy jsou jen pevné stavové kódy, bez URL, obsahu kvízu, jmen
-souborů nebo pověření. Skrytý launcher výpisy nikam neukládá. Ctrl+C při
+15 sekundách. Diagnostiku najdete v `%LOCALAPPDATA%\JustKvizMediaCompanion\companion.log` a jeho předchozí kopii `companion.log.1` (každý nejvýše 1 MiB). U úlohy obsahuje čas, stav a případný kód chyby, fázi, nástroj, YouTube ID, START–END a ověřenou verzi yt-dlp. Ctrl+C při
 přímém spuštění zastaví dotazování; již zahájený výřez může dokončit bezpečný
 úklid v rámci svého limitu. Vynucené ukončení procesem Windows je možné;
 následující start pracuje s uloženým lease.
@@ -100,7 +109,7 @@ je 64 malých hex znaků, lease je UUID v4 a quiz/slide ID jsou 1–150 znaků
 
 Výsledek je surový `application/octet-stream` na stejný endpoint s jedinými
 query poli `action=complete&jobId=...&leaseId=...`. Chyba posílá JSON
-`{action:'fail',jobId,leaseId,code:'processing-failed'}`. Výsledek operace
+`{action:'fail',jobId,leaseId,code:'processing-failed'}`. Nová verze připojí k chybě jediný povolený kód v hlavičce `X-JustKviz-Media-Reason`. Starší server hlavičku ignoruje. Výsledek operace
 obsahuje shodný `jobId` a `status:'ready'|'failed'|'stale'` (server může přidat
 `execution`, `reference`, `errorCode`; klient je nevypisuje). HTTP 409/410
 znamená neplatný lease, 401/403 zastaví zařízení, 429/5xx opakuje přenos.
