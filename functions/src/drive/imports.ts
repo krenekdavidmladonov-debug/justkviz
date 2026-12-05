@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { HttpsError } from 'firebase-functions/v2/https';
 import type { DriveFileReference } from './files.js';
-import { authorizeImport, connectedImport, deriveImportSource, importDigest, importTarget, publicImportStatus, sourceFingerprint,
-  type DriveImportAsset, type DriveImportConnection, type DriveImportJob, type DriveImportLocator, type DriveImportOutput,
+import { authorizeImport, connectedImport, deriveImportSource, importDigest, importTarget, publicImportStatus, sourceFingerprint, retryableLocalMediaFailure,
+  type LocalMediaFailureCode, type DriveImportAsset, type DriveImportConnection, type DriveImportJob, type DriveImportLocator, type DriveImportOutput,
   type DriveImportSource, type DriveImportStatus, type DriveImportStore, type DriveImportTarget, type DriveImportView } from './import-model.js';
 
 export interface PreparedDriveMedia { bytes: Uint8Array; contentType: string; durationSeconds?: number }
@@ -94,7 +94,9 @@ export class DriveImportService {
       if (job.status === 'ready' && (!view.connection?.connected || view.connection.accountPermissionId !== job.accountPermissionId)) {
         return { jobId: job.jobId, status: 'stale', errorCode: 'connection-changed' };
       }
-      return publicImportStatus(job);
+      const status = publicImportStatus(job);
+      if (job.execution === 'local' && job.status === 'failed' && job.localRetry === true) status.retryPending = true;
+      return status;
     });
   }
 
@@ -136,7 +138,7 @@ export class DriveImportService {
       authorizeImport(view, this.ownerUid, target);
       const job = await view.readJob(target.jobId);
       if (!job || !matchesTarget(job, target, this.ownerUid) || job.execution !== 'local' || job.source.type !== 'youtube'
-        || ['ready', 'stale'].includes(job.status)
+        || ['ready', 'stale'].includes(job.status) || (job.status === 'failed' && job.localRetry === false)
         || (job.status === 'processing' && job.lease && job.lease.expiresAt > this.now())) return null;
       if (job.attempt >= 3) {
         if (job.status !== 'failed') view.writeJob({ ...withoutLease(job), status: 'failed', localRetry: false, errorCode: 'processing-failed', updatedAt: this.now() });
@@ -153,7 +155,7 @@ export class DriveImportService {
     });
   }
 
-  async failLocal(input: unknown, leaseId: string, errorCode: 'processing-failed' | 'invalid-output' = 'processing-failed'): Promise<DriveImportStatus> {
+  async failLocal(input: unknown, leaseId: string, errorCode: LocalMediaFailureCode | 'processing-failed' | 'invalid-output' = 'processing-failed'): Promise<DriveImportStatus> {
     const target = importTarget(input, true) as DriveImportLocator;
     return this.store.run(this.ownerUid, target, async view => {
       authorizeImport(view, this.ownerUid, target);
@@ -162,7 +164,7 @@ export class DriveImportService {
         || job.lease?.id !== leaseId || job.lease.expiresAt <= this.now()) throw new HttpsError('aborted', 'Úloha média již není aktuální.');
       const stale = await this.staleCode(view, job);
       const next: DriveImportJob = { ...withoutLease(job), status: stale ? 'stale' : 'failed', errorCode: stale ?? errorCode,
-        localRetry: !stale && errorCode === 'processing-failed' && job.attempt < 3, updatedAt: this.now() };
+        localRetry: !stale && retryableLocalMediaFailure(errorCode) && job.attempt < 3, updatedAt: this.now() };
       view.writeJob(next); return publicImportStatus(next);
     });
   }

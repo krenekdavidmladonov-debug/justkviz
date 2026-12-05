@@ -11,6 +11,8 @@ export interface DriveMediaImportEntry extends DriveImportTarget {
   readonly reference?: string;
   readonly execution?: DriveImportResult['execution'];
   readonly pollingPaused?: boolean;
+  readonly retryPending?: true;
+  readonly errorCode?: DriveImportResult['errorCode'];
 }
 export function driveImportFingerprint(slide: EditorSlide, field: DriveImportField): string {
   return JSON.stringify(field === 'mediaSource' ? [slide[field], slide.kind, slide.clipStartSeconds, slide.clipEndSeconds] : [slide[field]]);
@@ -50,7 +52,7 @@ export function useDriveMediaImports(identity: string, quizId: string | undefine
     const update = (value: DriveImportResult, pollingPaused = false) => {
       if (!active()) return;
       setEntries(old => ({ ...old, [key]: { ...target, fingerprint, status: value.status, jobId: value.jobId, execution: value.execution ?? execution,
-        ...(pollingPaused ? { pollingPaused: true } : {}), ...(value.reference === undefined ? {} : { reference: value.reference }) } }));
+        ...(value.retryPending ? { retryPending: true } : {}), ...(value.errorCode === undefined ? {} : { errorCode: value.errorCode }), ...(pollingPaused ? { pollingPaused: true } : {}), ...(value.reference === undefined ? {} : { reference: value.reference }) } }));
       if (value.status === 'ready') readyCallback.current();
     };
     setEntries(old => ({ ...old, [key]: { ...target, fingerprint, status: resume?.status ?? 'queued', execution } }));
@@ -58,14 +60,14 @@ export function useDriveMediaImports(identity: string, quizId: string | undefine
     const observe = (value: DriveImportResult) => {
       if (!active()) return;
       update(value);
-      if (value.status !== 'queued' && value.status !== 'processing') return;
+      if (value.status !== 'queued' && value.status !== 'processing' && !value.retryPending) return;
       const local = (value.execution ?? execution) === 'local';
       if (++attempts > 360) { update(local ? value : { ...value, status: 'failed' }, local); return; }
       run.timer = setTimeout(() => { void readDriveMediaImport(target, value.jobId).then(observe).catch(() => update(local ? value : { ...value, status: 'failed' }, local)); }, 2500);
     };
     try { observe(resume?.jobId ? await readDriveMediaImport(target, resume.jobId) : await requestDriveMediaImport(target)); }
     catch {
-      if (resume?.execution === 'local') update({ jobId: resume.jobId!, status: resume.status, execution: 'local' }, true);
+      if (resume?.execution === 'local') update({ ...resume, jobId: resume.jobId!, execution: 'local' }, true);
       else if (active()) setEntries(old => ({ ...old, [key]: { ...target, fingerprint, status: 'failed' } }));
     }
   }, [enabled, identity, quizId]);

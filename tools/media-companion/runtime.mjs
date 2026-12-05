@@ -6,8 +6,8 @@ import path from 'node:path';
 // Reviewed local Windows x64 artifacts. Packaging has no downloader and fails
 // closed on any hash/size change; an update requires a deliberate source review.
 export const runtimePins = Object.freeze([
-  { name: 'yt-dlp.exe', source: '.tools/yt-dlp/yt-dlp.exe', version: '2026.08.19', bytes: 17840399,
-    sha256: '66674953fe251b89f4d08c5f0e35e0728679bd67ab3d7d05c0562af101dd3e7a' },
+  { name: 'yt-dlp.exe', source: '.tools/yt-dlp/2026.11.23/yt-dlp.exe', version: '2026.11.23', bytes: 23627865,
+    sha256: '622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c' },
   { name: 'ffmpeg.exe', source: '.tools/ffmpeg-media/ffmpeg-9.0.2-essentials_build/bin/ffmpeg.exe', version: '9.0.2-essentials_build', bytes: 105423872,
     sha256: '3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec' },
   { name: 'ffprobe.exe', source: '.tools/ffmpeg-media/ffmpeg-9.0.2-essentials_build/bin/ffprobe.exe', version: '9.0.2-essentials_build', bytes: 105221120,

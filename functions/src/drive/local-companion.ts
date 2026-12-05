@@ -5,7 +5,7 @@ import { HttpsError, onCall, onRequest } from 'firebase-functions/v2/https';
 import type { Membership } from '@filmovy-kviz/quiz-domain';
 import { authorize, freshIdentity, type AuthIdentity } from '../access/authorization.js';
 import { requireRealDriveRuntime } from './config.js';
-import { importTarget, type DriveImportJob, type DriveImportLocator, type DriveImportStatus } from './import-model.js';
+import { importTarget, isLocalMediaFailureCode, type LocalMediaFailureCode, type DriveImportJob, type DriveImportLocator, type DriveImportStatus } from './import-model.js';
 import { firestoreDriveImportStore } from './import-store.js';
 import { DriveImportService, type DriveImportFiles, type PreparedDriveMedia } from './imports.js';
 import { driveRuntimeSecrets, withDriveAccess } from './runtime.js';
@@ -134,7 +134,7 @@ export interface CompanionPorts {
   pair(code: string): Promise<{ token: string; deviceId: string; expiresAt: number }>;
   claim(token: string): Promise<{ job: null | (DriveImportLocator & { leaseId: string; expiresAt: number; source: DriveImportJob['source'] }) }>;
   complete(token: string, jobId: string, leaseId: string, bytes: Buffer): Promise<DriveImportStatus>;
-  fail(token: string, jobId: string, leaseId: string, code: string): Promise<DriveImportStatus>;
+  fail(token: string, jobId: string, leaseId: string, code: string, reason?: LocalMediaFailureCode): Promise<DriveImportStatus>;
 }
 export const localCompanionRuntimePorts: CompanionPorts = {
   enabled: requireLocalCompanionRuntime, pair: exchangePairing,
@@ -195,9 +195,9 @@ export const localCompanionRuntimePorts: CompanionPorts = {
     if (['ready', 'failed', 'stale'].includes(status.status)) await releaseDevice(device, token, jobId, leaseId);
     return status;
   },
-  fail: async (token, jobId, leaseId) => {
+  fail: async (token, jobId, leaseId, _code, reason) => {
     const { deviceId } = parseLocalToken(token), { device, target } = await locate(deviceId, token, jobId);
-    const status = await guardedService(device, token, target, 'check', leaseId).failLocal(target, leaseId);
+    const status = await guardedService(device, token, target, 'check', leaseId).failLocal(target, leaseId, reason ?? 'processing-failed');
     await releaseDevice(device, token, jobId, leaseId); return status;
   },
 };
@@ -235,7 +235,9 @@ export function companionHandler(ports: CompanionPorts) {
       if (body.action === 'claim' && exact(body, ['action'])) { response.json(await ports.claim(token)); return; }
       if (body.action === 'fail' && exact(body, ['action', 'jobId', 'leaseId', 'code']) && validJob(body.jobId) && validLease(body.leaseId)
         && typeof body.code === 'string' && ['processing-failed', 'invalid-output', 'deadline-exceeded', 'provider-unavailable'].includes(body.code)) {
-        response.json(await ports.fail(token, body.jobId, body.leaseId, body.code)); return;
+        const reason = request.get('x-justkviz-media-reason');
+        if (reason !== undefined && !isLocalMediaFailureCode(reason)) throw new HttpsError('invalid-argument', 'Neplatný důvod chyby média.');
+        response.json(await ports.fail(token, body.jobId, body.leaseId, body.code, reason)); return;
       }
       throw new HttpsError('invalid-argument', 'Neplatný požadavek.');
     } catch (error) {

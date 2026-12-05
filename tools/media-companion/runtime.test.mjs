@@ -4,9 +4,21 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { verifyExecutable } from './runtime.mjs';
+import { matchesReleaseChecksum } from './package-runtime.mjs';
+import { runtimePins, verifyExecutable } from './runtime.mjs';
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
+
+test('Windows package pins the official executable and requires a unique matching release checksum', () => {
+  const [pin] = runtimePins;
+  const hash = '622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c';
+  assert.deepEqual(pin, { name: 'yt-dlp.exe', source: '.tools/yt-dlp/2026.11.23/yt-dlp.exe', version: '2026.11.23', bytes: 23627865, sha256: hash });
+  const line = hash + '  yt-dlp.exe';
+  assert.ok(matchesReleaseChecksum(line, hash));
+  for (const sums of [line + '\n' + line, line.replace('exe', 'zip'), '0'.repeat(64) + '  yt-dlp.exe']) {
+    assert.equal(matchesReleaseChecksum(sums, hash), false);
+  }
+});
 
 test('runtime integrity rejects changed bytes, truncated files and wrong executable architecture', async t => {
   const parent = path.resolve(repository, '.local-data');

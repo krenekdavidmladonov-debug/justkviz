@@ -968,6 +968,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
             answersReadable={can('quiz.answers.read')}
             quiz={checkedSnapshot?.quiz}
             result={preflightResult}
+            mediaImports={driveImports.entries}
             onFix={openPreflightFix}
           />}
         </div>

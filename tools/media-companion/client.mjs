@@ -4,14 +4,13 @@ import { constants } from 'node:fs';
 import { copyFile, lstat, mkdir, open, readFile, realpath, readdir, rename, rm, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createYouTubeClip, validateClipRequest } from '../media-worker/clip.mjs';
-import { downloadMp4Section } from '../media-worker/mp4-section.mjs';
+import { validateClipRequest } from '../media-worker/clip.mjs';
+import { createCompanionClip, safeReason, failureReasons } from './clip.mjs';
+import { appendCompanionLog } from './companion-log.mjs';
 import { verifyPortableRuntime } from './runtime.mjs';
 
 export const endpoint = 'https://europe-west1-filmovy-kviz-v2-staging.cloudfunctions.net/driveMediaCompanion';
-export function createCompanionClip(source, config) {
-  return createYouTubeClip(source, config, { downloadSection: downloadMp4Section });
-}
+export { createCompanionClip };
 export const limits = Object.freeze({ stateBytes: 25 * 1024 * 1024, metadataBytes: 128 * 1024,
   responseBytes: 16 * 1024, requestMs: 120_000, processingMs: 420_000, idleMs: 15_000 });
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -63,8 +62,9 @@ function validateIdentity(value, expectedEndpoint, now) {
     || value.endpoint !== expectedEndpoint) throw fail('pairing-required');
   if (value.pending !== undefined && value.pending !== null) {
     const pending = value.pending;
-    if (!ownKeys(pending, ['job', 'sha256', 'bytes', 'failed']) || !pending.job
+    if (!ownKeys(pending, ['job', 'sha256', 'bytes', 'failed', 'reason']) || !pending.job
       || (pending.failed === true ? pending.sha256 !== undefined || pending.bytes !== 0 : !/^[a-f0-9]{64}$/u.test(pending.sha256 ?? ''))
+      || (pending.reason !== undefined && (!pending.failed || !failureReasons.includes(pending.reason)))
       || !Number.isSafeInteger(pending.bytes) || pending.bytes < 0 || pending.bytes > limits.stateBytes - limits.metadataBytes
       || typeof pending.failed !== 'boolean') throw fail('invalid-state');
     // A valid persisted lease may have expired while the computer was asleep.
@@ -151,7 +151,7 @@ export class CompanionClient {
     this.clipFile = path.join(store.directory, 'pending.clip');
     this.state = undefined; this.stopped = false; this.busy = false;
   }
-  async request(payload, bytes) {
+  async request(payload, bytes, reason) {
     if (this.signal?.aborted) throw fail('stopped');
     let url = this.url;
     if (bytes) {
@@ -162,6 +162,7 @@ export class CompanionClient {
       const deadline = AbortSignal.timeout(limits.requestMs);
       response = await this.fetchImpl(url, { method: 'POST', redirect: 'error', signal: this.signal ? AbortSignal.any([deadline, this.signal]) : deadline,
         headers: { 'Content-Type': bytes ? 'application/octet-stream' : 'application/json',
+          ...(payload.action === 'fail' && failureReasons.includes(reason) ? { 'X-JustKviz-Media-Reason': reason } : {}),
           ...(this.state ? { Authorization: 'Bearer ' + this.state.token } : {}) }, body: bytes ?? JSON.stringify(payload) });
     } catch { throw fail(this.signal?.aborted ? 'stopped' : 'network'); }
     return jsonResponse(response, url);
@@ -188,11 +189,11 @@ export class CompanionClient {
   }
   async sendPending() {
     const pending = this.state.pending;
-    if (pending.job.expiresAt <= this.now()) { await this.dropPending(); this.report('lease-expired'); return; }
+    if (pending.job.expiresAt <= this.now()) { await this.dropPending(); this.report('lease-expired', { source: pending.job.source }); return; }
     const payload = { jobId: pending.job.jobId, leaseId: pending.job.leaseId };
     try {
       let result;
-      if (pending.failed) result = await this.request({ action: 'fail', ...payload, code: 'processing-failed' });
+      if (pending.failed) result = await this.request({ action: 'fail', ...payload, code: 'processing-failed' }, undefined, pending.reason);
       else {
         await checkedFile(this.clipFile, limits.stateBytes - limits.metadataBytes);
         const bytes = await readFile(this.clipFile);
@@ -201,9 +202,9 @@ export class CompanionClient {
       }
       if (!ownKeys(result, ['jobId', 'status', 'reference', 'execution', 'errorCode']) || result.jobId !== payload.jobId
         || !['ready', 'failed', 'stale', 'processing'].includes(result.status)) throw fail('invalid-response');
-      if (['ready', 'failed', 'stale'].includes(result.status)) { await this.dropPending(); this.report(result.status); }
+      if (['ready', 'failed', 'stale'].includes(result.status)) { await this.dropPending(); this.report(result.status, { source: pending.job.source, reason: pending.reason }); }
     } catch (error) {
-      if (error.code === 'stale') { await this.dropPending(); this.report('stale'); }
+      if (error.code === 'stale') { await this.dropPending(); this.report('stale', { source: pending.job.source }); }
       else throw error;
     }
   }
@@ -222,10 +223,14 @@ export class CompanionClient {
       // failure after restart instead of downloading the same lease twice.
       this.state.pending = { job, bytes: 0, failed: true };
       await this.store.save(this.state);
-      let artifact;
+      let artifact, phase = 'setup';
       try {
         const source = clipSource(job.source);
-        artifact = await this.clip(source, { ...this.clipConfig, deadlineMs: Math.min(limits.processingMs, job.expiresAt - this.now()) });
+        artifact = await this.clip(source, { ...this.clipConfig, deadlineMs: Math.min(limits.processingMs, job.expiresAt - this.now()) }, {
+          onProgress: (next, tool) => { phase = next; this.report('working', { phase, tool, source }); },
+        });
+        phase = 'transfer';
+        if ((await lstat(artifact.path)).size > limits.stateBytes - limits.metadataBytes) throw fail('output-too-large');
         const info = await checkedFile(artifact.path, limits.stateBytes - limits.metadataBytes);
         if (job.expiresAt <= this.now()) { await this.dropPending(); return; }
         const bytes = await readFile(artifact.path);
@@ -233,9 +238,10 @@ export class CompanionClient {
         await rename(this.clipFile + '.part', this.clipFile);
         this.state.pending = { job, bytes: info.size, sha256: createHash('sha256').update(bytes).digest('hex'), failed: false };
         await this.store.save(this.state);
-      } catch {
-        // Only fixed failure codes cross the boundary; tool output and URLs stay private.
-        this.state.pending = { job, bytes: 0, failed: true };
+      } catch (error) {
+        const reason = safeReason(error?.code);
+        this.report('failed', { reason, phase: error?.phase ?? phase, tool: error?.tool, source: job.source });
+        this.state.pending = { job, bytes: 0, failed: true, reason };
         await this.store.save(this.state); await erase(this.clipFile); await erase(this.clipFile + '.part');
       } finally { await artifact?.cleanup(); }
       if (!this.signal?.aborted) await this.sendPending();
@@ -313,7 +319,11 @@ async function main() {
     const clipConfig = { ytDlpPath: path.join(root, 'bin/yt-dlp.exe'), ffmpegPath: path.join(root, 'bin/ffmpeg.exe'),
       ffprobePath: path.join(root, 'bin/ffprobe.exe'), nodePath: path.join(root, 'bin/node.exe'), tempRoot: scratch };
     const client = new CompanionClient({ url, emulatorProject, store, clipConfig,
-      report: message => process.stdout.write(message + '\n') });
+      report: (status, context) => {
+        try { appendCompanionLog(store.directory, status, context); }
+        catch { process.stderr.write('log-write-failed\n'); }
+        process.stdout.write(status + '\n');
+      } });
     if (pairing) {
       let input = ''; for await (const chunk of process.stdin) { input += chunk.toString('utf8'); if (input.length > 256) throw fail('invalid-pair-code'); }
       await client.pair(input.trim()); input = ''; return;

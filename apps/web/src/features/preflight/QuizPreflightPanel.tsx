@@ -4,6 +4,8 @@ import { preflightImageWidths, subscribePreflightImageWidths } from './imageObse
 import { ImageResolutionCheck } from './ImageResolutionCheck';
 import { AnswerLengthMeasurement, answerMeasurementSlides, answerLengthWarning, type AnswerLengthResult } from './AnswerLengthMeasurement';
 import { Link } from 'react-router-dom';
+import { driveImportErrorMessage } from '../drive/importsApi';
+import { driveImportFingerprint, type DriveMediaImportEntry } from '../drive/useDriveMediaImports';
 
 import { questionTypeLabels, semanticQuestionType } from '../editor/semanticModel';
 import type { PreflightFixTarget, PreflightIssue, PreflightResult } from './types';
@@ -39,12 +41,14 @@ export function QuizPreflightPanel({
   result: originalResult,
   quiz: sourceQuiz,
   answersReadable = false,
+  mediaImports = [],
   onRecheck,
   onFix,
 }: {
   readonly quizId: string;
   readonly quiz?: EditorQuiz;
   readonly answersReadable?: boolean;
+  readonly mediaImports?: readonly DriveMediaImportEntry[];
   readonly result: PreflightResult;
   readonly onRecheck?: () => void;
   readonly onFix?: (target: PreflightFixTarget) => void;
@@ -62,8 +66,15 @@ export function QuizPreflightPanel({
       ...(slide.questionNumber === undefined ? {} : { questionNumber: slide.questionNumber }), questionType: semanticQuestionType(slide) },
     fixTarget: { kind: 'question' as const, ...(slide.roundId ? { roundId: slide.roundId } : {}), questionId: slide.id, field: 'correctAnswer' },
   }));
-  const result = { ...baseResult, issues: [...baseResult.issues, ...answerIssues], warningCount: baseResult.warningCount + answerIssues.length,
-    status: baseResult.status === 'READY' && answerIssues.length ? 'READY_WITH_WARNINGS' as const : baseResult.status };
+  // Use only statuses already observed in this editor and still matching the current source.
+  const failedImports = mediaImports.flatMap(entry => {
+    if (entry.quizId !== quizId || entry.field !== 'mediaSource' || !['failed', 'stale'].includes(entry.status)) return [];
+    const slide = quiz?.slides.find(item => item.id === entry.slideId);
+    if (!slide || driveImportFingerprint(slide, entry.field) !== entry.fingerprint) return [];
+    return [{ slide, message: driveImportErrorMessage(entry.errorCode) }];
+  });
+  const result = { ...baseResult, issues: [...baseResult.issues, ...answerIssues], warningCount: baseResult.warningCount + answerIssues.length + failedImports.length,
+    status: baseResult.status === 'READY' && (answerIssues.length + failedImports.length > 0) ? 'READY_WITH_WARNINGS' as const : baseResult.status };
   // Unsaved work is distinct from the optional editorial recommendations.
   const hasUnsaved = result.issues.some(issue => issue.code === 'UNSAVED_CHANGES');
   const contentIssues = result.issues.filter(issue => issue.code !== 'UNSAVED_CHANGES');
@@ -77,7 +88,8 @@ export function QuizPreflightPanel({
       : 'Kontrola nenašla žádné nedostatky.';
   const visibleCategories = Object.keys(categoryLabels).map(category => [category, {
     blockers: contentIssues.filter(issue => issue.category === category && issue.severity === 'BLOCKER').length,
-    warnings: contentIssues.filter(issue => issue.category === category && issue.severity === 'WARNING').length,
+    warnings: contentIssues.filter(issue => issue.category === category && issue.severity === 'WARNING').length
+      + (category === 'MEDIA' ? failedImports.length : 0),
   }] as const)
     .filter(([, count]) => count.blockers > 0 || count.warnings > 0);
 
@@ -146,6 +158,15 @@ export function QuizPreflightPanel({
         </ul>
       )}
 
+      {failedImports.length > 0 && <ul className="preflight-issues" aria-label="Nepřevedené YouTube ukázky">
+        {failedImports.map(({ slide, message }) => (
+          <li key={slide.id} className="preflight-issue severity-warning" data-issue-category="MEDIA">
+            <span className="preflight-severity">DOPORUČENÍ</span>
+            <strong>{slide.title || slide.text || 'YouTube ukázka'}</strong>
+            <p>{message}</p>
+          </li>
+        ))}
+      </ul>}
       {contentIssues.length > 0 && (
         <ol className="preflight-issues" aria-label="Nalezené problémy">
           {contentIssues.map((issue, index) => (
