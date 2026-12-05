@@ -45,12 +45,8 @@ overrides:
 patchedDependencies:
   minimatch@11.0.10: tools/dependencies/patches/minimatch@11.0.10.patch
 
-# Dočasná výjimka: picomatch <=4.0.7 (ReDoS) zatím nemá opravené vydání.
-# Týká se jen vývojových nástrojů (typescript-eslint, firebase-tools > node-gyp),
-# ne runtime webu ani Functions. Odstranit, jakmile vyjde picomatch >=4.0.8.
 auditConfig:
   ignoreGhsas:
-    - GHSA-fc5q-39xc-vjpf
     # tar 7.5.24 je vývojová závislost firebase-tools a node-gyp. Při tar 8.1.2
     # selže streamované rozbalení hlaviček v node-gyp (extract needs input or file).
     # Každou výjimku odstranit, jakmile její oprava vyjde v kompatibilní 7.x,
