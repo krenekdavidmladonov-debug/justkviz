@@ -24,6 +24,8 @@ async function fixture(t, customize = {}) {
     if (args.includes('--version')) return { stdout: customize.version ?? '2026.08.19\n' };
     if (args.includes('-version')) return { stdout: path.basename(command, '.exe') + ' version 7.1.1 synthetic\n' };
     if (command === config.ytDlpPath) {
+      if (args.includes('--print')) return { stdout: customize.trackSizes };
+      if (args.includes('--get-url')) return { stdout: 'https://test.googlevideo.com/video\nhttps://test.googlevideo.com/audio\n' };
       await writeFile(options.stdoutFile, Buffer.alloc(64, 1));
       if (customize.sourceSize) await truncate(options.stdoutFile, customize.sourceSize);
       return { stdout: '' };
@@ -96,6 +98,38 @@ test('audio creates verified MP3 and downloads only one source track', async t =
   assert.equal(f.calls.filter(call => call.options.stdoutFile).length, 1);
   const ffmpeg = f.calls.find(call => call.args.includes('libmp3lame'));
   assert.ok(ffmpeg.args.includes('-vn')); assert.ok(!ffmpeg.args.includes('libx264'));
+  await result.cleanup();
+});
+
+test('large or unknown sources are clipped from indexed tracks with independent seek times and one shared byte budget', async t => {
+  for (const trackSizes of [`${clipLimits.sourceBytes}\n1\n`, 'NA\n123\n']) {
+    const f = await fixture(t, { trackSizes });
+    const downloads = [];
+    async function downloadSection(url, file, start, end, budget, signal) {
+      downloads.push({ url, start, end, budget });
+      assert.equal(signal.aborted, false);
+      await writeFile(file, Buffer.alloc(32));
+      return { bytes: 64, seekSeconds: downloads.length === 1 ? 2.5 : 6 };
+    }
+    const result = await createYouTubeClip({ ...request, startSeconds: 300, endSeconds: 313 }, f.config,
+      { ...f.dependencies, downloadSection });
+    assert.deepEqual(downloads, [
+      { url: 'https://test.googlevideo.com/video', start: 300, end: 313, budget: clipLimits.sourceBytes },
+      { url: 'https://test.googlevideo.com/audio', start: 300, end: 313, budget: clipLimits.sourceBytes - 64 },
+    ]);
+    assert.equal(result.sourceBytes, 128);
+    assert.ok(!f.calls.some(call => call.options.stdoutFile));
+    const encode = f.calls.find(call => call.args.includes('libx264')).args;
+    assert.deepEqual(encode.flatMap((arg, i) => arg === '-ss' ? [encode[i + 1]] : []), ['2.5', '6']);
+    await result.cleanup();
+  }
+});
+
+test('small known sources retain the original download and seek path on the companion', async t => {
+  const f = await fixture(t, { trackSizes: '1234\n45\n' });
+  const result = await createYouTubeClip(request, f.config, { ...f.dependencies, downloadSection: assert.fail });
+  assert.equal(f.calls.filter(call => call.options.stdoutFile).length, 2);
+  assert.ok(!f.calls.some(call => call.args.includes('--get-url')));
   await result.cleanup();
 });
 

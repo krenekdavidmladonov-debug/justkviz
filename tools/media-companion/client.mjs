@@ -5,9 +5,13 @@ import { copyFile, lstat, mkdir, open, readFile, realpath, readdir, rename, rm, 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createYouTubeClip, validateClipRequest } from '../media-worker/clip.mjs';
+import { downloadMp4Section } from '../media-worker/mp4-section.mjs';
 import { verifyPortableRuntime } from './runtime.mjs';
 
 export const endpoint = 'https://europe-west1-filmovy-kviz-v2-staging.cloudfunctions.net/driveMediaCompanion';
+export function createCompanionClip(source, config) {
+  return createYouTubeClip(source, config, { downloadSection: downloadMp4Section });
+}
 export const limits = Object.freeze({ stateBytes: 25 * 1024 * 1024, metadataBytes: 128 * 1024,
   responseBytes: 16 * 1024, requestMs: 120_000, processingMs: 420_000, idleMs: 15_000 });
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -139,7 +143,7 @@ async function checkedFile(filename, maximum) {
 async function erase(filename) { await unlink(filename).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
 
 export class CompanionClient {
-  constructor({ url = endpoint, emulatorProject, store, clip = createYouTubeClip, clipConfig, fetchImpl = fetch,
+  constructor({ url = endpoint, emulatorProject, store, clip = createCompanionClip, clipConfig, fetchImpl = fetch,
     now = Date.now, wait = sleep, report = () => undefined } = {}) {
     this.url = validateEndpoint(url, emulatorProject);
     if (!store || !path.isAbsolute(store.directory)) throw fail('invalid-store');

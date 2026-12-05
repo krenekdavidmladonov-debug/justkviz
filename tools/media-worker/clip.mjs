@@ -188,7 +188,25 @@ const downloaderFlags = ['--ignore-config', '--no-plugin-dirs', '--no-remote-com
   '--no-cookies', '--no-cookies-from-browser', '--no-cache-dir', '--proxy', '', '--no-geo-bypass',
   '--no-playlist', '--no-progress', '--quiet', '--no-warnings', '--no-part', '--fixup', 'never',
   '--socket-timeout', '15', '--retries', '1', '--fragment-retries', '1', '--downloader', 'native',
-  '--max-filesize', String(clipLimits.sourceBytes), '--match-filter', '!is_live & !is_upcoming', '--output', '-'];
+  '--match-filter', '!is_live & !is_upcoming'];
+
+const videoFormat = 'bestvideo[protocol=https][height<=720][width<=1280]';
+const audioFormat = 'bestaudio[protocol=https]';
+
+async function largeSourceUrls(sources, query) {
+  const sizes = (await query(['--simulate', '--print', '%(filesize)s', '--format',
+    sources.map(source => source.format).join(',')])).stdout.trim().split(/\r?\n/u);
+  if (sizes.length !== sources.length) throw failure('invalid-media');
+  if (sizes.every(size => /^\d+$/u.test(size) && Number(size) > 0) &&
+      sizes.reduce((sum, size) => sum + Number(size), 0) <= clipLimits.sourceBytes) return null;
+
+  // Direct DASH MP4 tracks carry a byte/time index. Prefer SDR H.264 and AAC.
+  const formats = sources.map(source => source.kind === 'video'
+    ? videoFormat + '[vcodec^=avc1]/' + videoFormat + '[ext=mp4]' : audioFormat + '[ext=m4a]');
+  const urls = (await query(['--get-url', '--format', formats.join(',')])).stdout.trim().split(/\r?\n/u);
+  if (urls.length !== sources.length) throw failure('invalid-media');
+  return urls;
+}
 
 /**
  * Local-only worker. Operator configuration must never come from a browser/job payload.
@@ -226,26 +244,47 @@ export async function createYouTubeClip(input, operatorConfig, dependencies = {}
     for (const [tool, args] of [['ytDlp', ['--ignore-config', '--no-plugin-dirs', '--version']], ['ffmpeg', ['-version']], ['ffprobe', ['-version']]]) {
       versions[tool] = version((await execute(tool, args)).stdout, tool);
     }
-    const sourceVideo = path.join(directory, 'source-video.bin'), sourceAudio = path.join(directory, 'source-audio.bin');
+    const sources = (request.kind === 'video' ? ['video', 'audio'] : ['audio']).map(kind => ({
+      kind, file: path.join(directory, 'source-' + kind + '.bin'),
+      format: kind === 'video' ? videoFormat : audioFormat, seek: request.startSeconds,
+    }));
+    const query = (args, options) => execute('ytDlp', [...downloaderFlags,
+      ...(config.nodePath ? ['--js-runtimes', 'node:' + config.nodePath] : []),
+      ...args, '--', 'https://www.youtube.com/watch?v=' + request.videoId], options);
+    const urls = dependencies.downloadSection ? await largeSourceUrls(sources, query) : null;
+    const duration = request.endSeconds - request.startSeconds;
     let sourceBytes = 0;
-    const sources = request.kind === 'video' ? [['video', sourceVideo], ['audio', sourceAudio]] : [['audio', sourceAudio]];
-    for (const [kind, file] of sources) {
+    for (const [index, source] of sources.entries()) {
+      const { kind, file, format } = source;
       progress('download-' + kind);
-      await execute('ytDlp', [...downloaderFlags, ...(config.nodePath ? ['--js-runtimes', 'node:' + config.nodePath] : []), '--format', kind === 'video'
-        ? 'bestvideo[protocol=https][height<=720][width<=1280]' : 'bestaudio[protocol=https]',
-      '--', 'https://www.youtube.com/watch?v=' + request.videoId], { stdoutFile: file, maxFileBytes: clipLimits.sourceBytes - sourceBytes });
-      sourceBytes += await checkedFile(file, directory, clipLimits.sourceBytes - sourceBytes, 'source-too-large');
+      const remaining = clipLimits.sourceBytes - sourceBytes;
+      if (urls) {
+        const timeLeft = config.deadlineMs - (now() - startedAt);
+        if (timeLeft <= 0) throw failure('deadline-exceeded');
+        const signal = AbortSignal.timeout(timeLeft);
+        try {
+          const section = await dependencies.downloadSection(urls[index], file, request.startSeconds, request.endSeconds, remaining, signal);
+          await checkedFile(file, directory, remaining, 'source-too-large');
+          sourceBytes += section.bytes;
+          source.seek = section.seekSeconds;
+        } catch (error) {
+          if (signal.aborted) throw failure('deadline-exceeded');
+          throw failure(['invalid-media', 'source-too-large'].includes(error?.code) ? error.code : 'process-failed');
+        }
+      } else {
+        await query(['--max-filesize', String(remaining), '--output', '-', '--format', format],
+          { stdoutFile: file, maxFileBytes: remaining });
+        sourceBytes += await checkedFile(file, directory, remaining, 'source-too-large');
+      }
       const probe = parseProbe((await execute('ffprobe', ['-v', 'error', '-protocol_whitelist', 'file,pipe',
         '-show_entries', 'format=duration,format_name:stream=codec_type,codec_name,channels,width,height', '-of', 'json', file])).stdout);
-      validateProbe(probe, kind, request.endSeconds, false);
+      validateProbe(probe, kind, source.seek + duration, false);
     }
     progress('transcode');
     const output = path.join(directory, request.kind === 'video' ? 'clip.mp4' : 'clip.mp3');
-    const duration = request.endSeconds - request.startSeconds;
-    const localInput = file => ['-protocol_whitelist', 'file,pipe', '-ss', String(request.startSeconds), '-i', file];
     const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-n', '-threads', '2',
-      ...localInput(request.kind === 'video' ? sourceVideo : sourceAudio),
-      ...(request.kind === 'video' ? localInput(sourceAudio) : []), '-t', String(duration), '-map_metadata', '-1', '-map_chapters', '-1',
+      ...sources.flatMap(source => ['-protocol_whitelist', 'file,pipe', '-ss', String(source.seek), '-i', source.file]),
+      '-t', String(duration), '-map_metadata', '-1', '-map_chapters', '-1',
       ...(request.kind === 'video' ? ['-map', '0:v:0', '-map', '1:a:0', '-c:v', 'libx264', '-preset', 'fast', '-crf', '23',
         '-pix_fmt', 'yuv420p', '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart']
         : ['-map', '0:a:0', '-vn', '-c:a', 'libmp3lame', '-b:a', '192k']),
@@ -257,7 +296,7 @@ export async function createYouTubeClip(input, operatorConfig, dependencies = {}
       '-show_entries', 'format=duration,format_name:stream=codec_type,codec_name,channels,width,height', '-of', 'json', output])).stdout);
     const durationSeconds = validateProbe(probe, request.kind === 'video' ? 'video-audio' : 'audio', duration, true);
     if (now() - startedAt >= config.deadlineMs) throw failure('deadline-exceeded');
-    for (const [, file] of sources) await unlink(file);
+    for (const { file } of sources) await unlink(file);
     progress('ready');
     return { path: output, directory, contentType: request.kind === 'video' ? 'video/mp4' : 'audio/mpeg',
       size, durationSeconds, sourceBytes, versions, cleanup };

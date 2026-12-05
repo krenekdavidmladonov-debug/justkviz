@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { runtimePins, sha256, verifyExecutable, verifyPortableRuntime } from './runtime.mjs';
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
+const workerFiles = ['tools/media-worker/clip.mjs', 'tools/media-worker/mp4-section.mjs'];
 const members = ['README.md', 'client.mjs', 'runtime.mjs', 'protected-store.ps1', 'Pair.ps1', 'Start.ps1', 'Install-Logon.ps1', 'Remove-Logon.ps1'];
 const licenseInputs = [
   ['.tools/node22/LICENSE', 'node-LICENSE.txt'],
@@ -60,13 +61,13 @@ export async function packageRuntime() {
     await copy(path.join(repository, 'tools/media-companion', member), path.join(destination, member));
   }
   await copy(path.join(repository, 'tools/media-companion/README.md'), path.join(destination, 'README.md'));
-  await copy(path.join(repository, 'tools/media-worker/clip.mjs'), path.join(destination, 'tools/media-worker/clip.mjs'));
+  for (const file of workerFiles) await copy(path.join(repository, file), path.join(destination, file));
   for (const [source, name] of licenseInputs) await copy(path.join(repository, source), path.join(destination, 'licenses', name));
   await verifyPortableRuntime(destination);
   const sums = await readFile(path.join(destination, 'licenses/yt-dlp-SHA2-256SUMS.txt'), 'utf8');
   if (!sums.split(/\r?\n/u).includes(runtimePins[0].sha256 + '  yt-dlp.exe')) throw new Error('release-checksum-mismatch');
   const filenames = [...runtimePins.map(pin => 'bin/' + pin.name), ...members.map(member => 'tools/media-companion/' + member),
-    'tools/media-worker/clip.mjs', 'README.md', 'Pair.ps1', 'Start.ps1', 'Install-Logon.ps1', 'Remove-Logon.ps1', ...licenseInputs.map(([, name]) => 'licenses/' + name)];
+    ...workerFiles, 'README.md', 'Pair.ps1', 'Start.ps1', 'Install-Logon.ps1', 'Remove-Logon.ps1', ...licenseInputs.map(([, name]) => 'licenses/' + name)];
   const files = [];
   for (const filename of filenames) files.push({ path: filename, bytes: (await regular(path.join(destination, filename))).size, sha256: await sha256(path.join(destination, filename)) });
   const manifest = { schemaVersion: 1, target: 'windows-x64', offline: true, generatedAt: new Date().toISOString(),
