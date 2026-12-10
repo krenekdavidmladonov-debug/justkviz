@@ -4,12 +4,20 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { canHideInfoSlide, canonicalOfflineJson, eventScoringEpoch, normalizeShowPreferences, normalizeSlideDesign, offlineEventLimits,
   parseQuizAsset, validOwnedMedia, youtubeVideoId, type OfflineMediaKind, type PortableBackup, type PortableMedia } from '@filmovy-kviz/quiz-domain';
 import { freshIdentity, type AuthIdentity } from '../access/authorization.js';
+import { partBytes } from '../media/external.js';
 import { loadSnapshotClipAssets } from '../media/snapshot-clip-store.js';
 import { resolveSnapshotClip } from '../media/snapshot-clips.js';
 import { imageSourceUrl } from '../drive/images.js';
 import { offlineDigest } from './signing.js';
 import type { OfflineScope } from './activation.js';
 import { manifestFromSource, offlineRecord, readOfflineSource, storedDigest, type OfflineSource } from './source.js';
+
+// The private Drive client verifies hashes over a complete download, without Range.
+// Only admit a single part, both when preparing the index and when serving older exports.
+export function portableAssetDelivery(asset: Record<string, unknown>) {
+  const drive = asset.drive !== undefined || asset.storageBackend === 'drive' || String(asset.generation).startsWith('drive:');
+  return { drive, missing: drive && Number(asset.size) > partBytes ? 'soubor je pro zálohu příliš velký' : undefined };
+}
 
 export function portablePin(asset: Record<string, unknown>) {
   return storedDigest([asset.quizId, asset.assetId, asset.generation, asset.status, asset.size, asset.kind,
@@ -122,11 +130,16 @@ export async function preparePortable(eventId: string, expectedSnapshotId: strin
       if (parsed) {
         const asset = assets.get(parsed.assetId);
         if (parsed.quizId !== source.quizId || !asset || asset.quizId !== parsed.quizId || asset.assetId !== parsed.assetId
-          || asset.status !== 'ready' || asset.kind !== item.kind || !validOwnedMedia(asset.kind, asset.contentType, asset.size)) {
+          || asset.status !== 'ready' || asset.kind !== item.kind) {
           item.missing = 'soubor není dostupný';
         } else {
-          item.size = Number(asset.size);
-          entry.pin = portablePin(asset);
+          const { missing } = portableAssetDelivery(asset);
+          if (missing) item.missing = missing;
+          else if (!validOwnedMedia(asset.kind, asset.contentType, asset.size)) item.missing = 'soubor není dostupný';
+          else {
+            item.size = Number(asset.size);
+            entry.pin = portablePin(asset);
+          }
         }
       } else if (youtubeVideoId(ref)) item.missing = 'YouTube bez převedeného souboru';
       else {

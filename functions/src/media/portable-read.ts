@@ -4,7 +4,7 @@ import { authorize, freshIdentity, type AuthIdentity } from '../access/authoriza
 import { assertEventOperational } from '../events/guards.js';
 import { readDriveAsset } from '../drive/media-read.js';
 import { offlineId, offlineInput, offlinePermissions, offlineRecord, offlineUnavailable } from '../offline/source.js';
-import { portablePin } from '../offline/portable.js';
+import { portableAssetDelivery, portablePin } from '../offline/portable.js';
 import { externalPart, maxExternalBytes, partBytes, validSignature, type MediaPart } from './external.js';
 import { assetPath } from './model.js';
 import { mediaBucket } from './storage.js';
@@ -45,9 +45,10 @@ export async function readPortableMedia(auth: AuthIdentity, query: unknown, envi
   let part: MediaPart;
   if (asset && parsed) {
     const total = Number(asset.size), end = Math.min(offset + partBytes, total);
-    if (end <= offset) throw offlineUnavailable();
-    const bytes = asset.drive || asset.storageBackend === 'drive' || String(asset.generation).startsWith('drive:')
-      ? (await io.drive(asset, parsed.quizId)).subarray(offset, end)
+    const { drive, missing } = portableAssetDelivery(asset);
+    if (missing || end <= offset) throw offlineUnavailable();
+    const bytes = drive
+      ? await io.drive(asset, parsed.quizId)
       : (await mediaBucket().file(assetPath(parsed.quizId, parsed.assetId), { generation: String(asset.generation) })
         .download({ start: offset, end: end - 1, decompress: false }))[0];
     const contentType = String(asset.contentType);

@@ -52,8 +52,10 @@ auditConfig:
     # Každou výjimku odstranit, jakmile její oprava vyjde v kompatibilní 7.x,
     # nebo oba spotřebitelé přejdou na opravenou verzi a projde archive-compat.test.mjs.
     - GHSA-25mm-r35j-6hgm # https://github.com/advisories/GHSA-25mm-r35j-6hgm
+    - GHSA-343g-5v7x-x325 # https://github.com/advisories/GHSA-343g-5v7x-x325
     - GHSA-3wwj-8j6r-q339 # https://github.com/advisories/GHSA-3wwj-8j6r-q339
     - GHSA-4pf9-5fpx-xmr6 # https://github.com/advisories/GHSA-4pf9-5fpx-xmr6
+    - GHSA-5qxq-cgm8-6j7r # https://github.com/advisories/GHSA-5qxq-cgm8-6j7r
     - GHSA-6wwr-g865-f46r # https://github.com/advisories/GHSA-6wwr-g865-f46r
     - GHSA-72fp-85cc-g945 # https://github.com/advisories/GHSA-72fp-85cc-g945
     - GHSA-7c32-79xj-j3jp # https://github.com/advisories/GHSA-7c32-79xj-j3jp

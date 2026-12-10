@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest';
+import { portableAssetDelivery } from '../functions/src/offline/portable';
 import type { PortableBackup } from '../packages/quiz-domain/src/portable';
 import { writeZip, warnings } from '../apps/web/src/features/offline/portableZip';
 import { readResults } from '../apps/web/src/features/offline/portableResults';
@@ -14,6 +15,30 @@ function backup(): PortableBackup {
     teams: [], scores: [], slides: [], rounds: [], cues: [], results: { interim: [], final: [] },
     media: [{ index: 0, kind: 'video', positions: [2, 3] }] };
 }
+
+test('private Drive fits exactly one part, larger files are skipped without affecting Storage or the rest of the ZIP', async () => {
+  const size = 8 * 1024 * 1024, reason = 'soubor je pro zálohu příliš velký';
+  for (const marker of [{ drive: {} }, { storageBackend: 'drive' }, { generation: 'drive:abc' }]) {
+    expect(portableAssetDelivery({ ...marker, size })).toEqual({ drive: true, missing: undefined });
+    expect(portableAssetDelivery({ ...marker, size: size + 1 })).toEqual({ drive: true, missing: reason });
+  }
+  expect(portableAssetDelivery({ generation: '123', size: size + 1 })).toEqual({ drive: false, missing: undefined });
+  const content = backup(), parts: Uint8Array[] = [];
+  content.media[0]!.missing = portableAssetDelivery({ storageBackend: 'drive', size: size + 1 }).missing;
+  content.media.push({ index: 1, kind: 'image', positions: [4] });
+  const fetcher = vi.fn().mockResolvedValue(new Response(new Uint8Array(24), {
+    headers: { 'Content-Type': 'image/png', 'X-Total-Bytes': '24', ETag: 'image' },
+  }));
+  vi.stubGlobal('fetch', fetcher);
+  await writeZip(new WritableStream({ write(chunk) { parts.push(chunk); } }), content, 'actor', new AbortController().signal, () => undefined);
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(warnings(content)).toEqual([2, 3].map(n => 'Snímek ' + n + ': médium chybí (' + reason + ')'));
+  const zip = Buffer.concat(parts).toString();
+  expect(zip).toContain('media/1.png');
+  expect(zip).not.toContain('media/0.mp4');
+  expect(zip).toContain('Snímek 3: médium chybí (' + reason + ')');
+});
+
 test('an interrupted or changed second part leaves a valid archive with warnings for every slide and no partial media', async () => {
   const part = 8 * 1024 * 1024;
   const response = (size: number, tag: string) => new Response(new Uint8Array(size), {

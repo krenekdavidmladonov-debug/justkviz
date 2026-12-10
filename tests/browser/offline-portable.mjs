@@ -77,7 +77,15 @@ export async function verifyPortableBackup({ assets, directory, signInOnline, or
     await f.memberRef.update({ permissions: member.permissions.filter(p => p !== 'event.answers.export') });
     await assert.rejects(f.call('prepareOfflineEvent', query), e => e.code === 'functions/permission-denied');
     await f.memberRef.set(member);
+    const driveRef = db.doc('quizzes/' + f.quizId + '/mediaAssets/' + drive.assetId);
+    const overLimit = 8 * 1024 * 1024 + 1;
+    await driveRef.update({ size: overLimit, 'drive.file.size': overLimit });
     const future = await f.call('prepareOfflineEvent', query);
+    const omitted = future.media.find(m => m.missing === 'soubor je pro zálohu příliš velký');
+    assert(omitted, 'Oversized private Drive file must not block preparation');
+    const exported = await event.collection('offlineExports').doc(future.exportId).get();
+    assert.equal(exported.get('sources')[omitted.index], undefined);
+    await driveRef.update({ size: file.size, 'drive.file.size': file.size });
     assert.deepEqual(Object.keys(future.teams[0]).sort(), ['id','name']);
     assert(!JSON.stringify(future).includes('PRIVATE_CONTACT'));
     await event.update({ startsAt: new Date('2021-01-01T12:00:00Z') });
