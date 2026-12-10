@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="cs"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src file: blob:; media-src file: blob:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JustKvíz • Offline večer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b1326;color:#f7f9ff;font:17px/1.45 system-ui,sans-serif}
+main{max-width:1240px;margin:auto;padding:24px}header,nav,.line{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between}strong{color:var(--accent,#5ce0c7)}h1,h2,p{margin:.35em 0}h1{font-size:1.5em}
+button,select,input{font:inherit;border:1px solid #526588;border-radius:9px;padding:.55em .85em;color:inherit;background:#213351;max-width:100%}
+button{cursor:pointer}button:hover,button:focus-visible{border-color:#5ce0c7}button:disabled{opacity:.45;cursor:default}
+.accent{background:#64e6c9;color:#0b1326;font-weight:700}section{background:#131f37;border-radius:16px;padding:18px;margin:16px 0}
+nav{margin-top:16px}select{min-width:0;flex:1}#screen,.project{display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;gap:.4em;overflow-wrap:anywhere;background:#101c34;min-height:28vh;padding:1em;border-radius:12px}
+.project{min-height:100vh;font-size:clamp(24px,3.7vw,76px);border-radius:0}h2{font-size:1.15em;line-height:1.2}
+img,video{max-width:90%;max-height:38vh;object-fit:contain}audio{max-width:100%}#notice,#warning{color:#ffc873}
+#scores{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px;margin:16px 0}
+label{display:flex;align-items:center;justify-content:space-between;gap:8px}input[type=number]{width:6.4em}
+small{color:#afc1dd}.art{max-height:12vh}#notes{white-space:pre-wrap}#screen p,.project p{white-space:pre-line}
+#screen,.project{isolation:isolate;position:relative;overflow:hidden}
+.backdrop{position:absolute;inset:0;width:100%;height:100%;max-width:none;max-height:none;object-fit:cover;z-index:-1}
+.project{padding:3vh 4vw;line-height:1.22;gap:.24em}.project p,.project h2{margin:.12em 0}
+.project img:not(.backdrop,.art),.project video{max-height:34vh}.project .art{max-height:7vh}
+.project .answer{background:#091328dd;color:#a5ffdf;padding:.25em .7em;border-radius:.35em}
+</style></head><body>
+<main><header><div><strong>JustKvíz · Offline</strong><h1 id="title"></h1></div><button class="accent" id="open">Otevřít projektor</button></header>
+<p id="warning" role="alert"></p><p id="notice" role="status"></p>
+<button id="folder" hidden>Vybrat složku zálohy</button><input id="files" type="file" webkitdirectory multiple hidden>
+<section><div class="line"><button id="prev">← Zpět</button><select id="jump" aria-label="Snímek"></select><button id="next">Další →</button></div>
+<nav><button id="reveal" class="accent">Odhalit odpověď</button><button id="play">Přehrát ukázku</button><button id="stop">Zastavit ukázku</button><button id="back" hidden>Zpět ke kvízu</button></nav>
+<nav id="recap"></nav><div id="screen"></div><p id="notes"></p></section>
+<section><div class="line"><h2>Bodování</h2><select id="round" aria-label="Kolo"></select><button id="interim">Průběžné výsledky</button><button id="final">Konečné výsledky</button></div>
+<small>Po půlbodech od 0 do 1 000. Prázdné políčko znamená nezadaný výsledek.</small>
+<div id="scores"></div><div class="line"><button class="accent" id="save">Uložit výsledky</button><small id="saved"></small></div>
+</section></main>
+<script id="data" type="application/json"><!--DATA--></script>
+<script>
+'use strict';
+const data = JSON.parse(document.getElementById('data').textContent);
+const el = id => document.getElementById(id);
+const key = 'justkviz-zip-' + data.exportId;
+const message = text => { el('notice').textContent = text; };
+let current = 0, revealed = false, recap = null, projector, results = null, scores = data.scores.map(s => s.halfPoints);
+const chosen = new Map();
+try {
+  const stored = JSON.parse(localStorage.getItem(key));
+  if (stored && stored.scores.length === scores.length && stored.scores.every((s,i) => s === null || s === data.scores[i].halfPoints || Number.isInteger(s) && s >= 0 && s <= 2000)) {
+    scores = stored.scores;
+    if (data.slides[stored.current]) current = stored.current;
+  }
+} catch { el('warning').textContent = 'Místní body nelze načíst. Kontrolujte uložený soubor výsledků.'; }
+function persist() {
+  try {
+    localStorage.setItem(key, JSON.stringify({ current, scores }));
+    el('saved').textContent = 'Uloženo v tomto prohlížeči · ' + new Date().toLocaleTimeString('cs');
+  } catch { el('warning').textContent = 'Prohlížeč neukládá změny. Po každém kole použijte Uložit výsledky.'; }
+}
+function append(parent, tag, text) {
+  const node = parent.ownerDocument.createElement(tag);
+  node.textContent = text;
+  parent.append(node);
+  return node;
+}
+function media(parent, id, slide, art) {
+  const file = data.paths[id];
+  if (!file) return;
+  const kind = data.media[id].kind;
+  const node = append(parent, kind === 'image' ? 'img' : kind, '');
+  if (art) node.className = 'art';
+  node.onerror = () => {
+    node.remove();
+    el('folder').hidden = false;
+    message('Médium se nepodařilo otevřít. Vyberte rozbalenou složku zálohy.');
+  };
+  if (kind !== 'image') {
+    node.controls = true;
+    node.preload = 'metadata';
+    node.dataset.start = slide.start || 0;
+    node.onloadedmetadata = () => { node.currentTime = Number(node.dataset.start); };
+    node.ontimeupdate = () => { if (slide.end > 0 && node.currentTime >= slide.end) node.pause(); };
+  }
+  node.dataset.asset = id;
+  node.src = chosen.get(file) || new URL(file, location.href).href;
+  return node;
+}
+function stop() {
+  for (const doc of [document, projector && !projector.closed ? projector.document : null]) {
+    if (doc) doc.querySelectorAll('audio,video').forEach(m => m.pause());
+  }
+}
+function draw(parent, slide, remote) {
+  parent.replaceChildren();
+  parent.removeAttribute('style');
+  if (results) {
+    append(parent, 'strong', results.title);
+    for (const row of results.rows.slice(results.page * 6, results.page * 6 + 6)) append(parent, 'div', row);
+    for (const id of data.results[results.mode]) media(parent, id, {}, true);
+    if (!remote) for (const id of data.cues) media(parent, id, {}, false);
+    return;
+  }
+  const design = { ...slide.design, ...(revealed ? slide.answerDesign : {}) };
+  const backdrop = revealed && slide.answerBackdrop != null ? slide.answerBackdrop : slide.backdrop;
+  const logo = revealed && slide.answerLogo != null ? slide.answerLogo : slide.logo;
+  if (design.backgroundColor) parent.style.backgroundColor = design.backgroundColor;
+  if (design.textColor) parent.style.color = design.textColor;
+  if (design.accentColor) parent.style.setProperty('--accent', design.accentColor);
+  if (design.textAlign) parent.style.textAlign = design.textAlign;
+  if (design.fontFamily === 'serif') parent.style.fontFamily = 'Georgia, serif';
+  if (remote && design.fontScale) parent.style.fontSize = (3.7 * design.fontScale) + 'vw';
+  const visible = id => slide.background.includes(id) || (revealed && slide.revealed.includes(id));
+  if (visible(backdrop)) {
+    const art = media(parent, backdrop, slide, true);
+    if (art) {
+      art.className = 'backdrop';
+      art.style.opacity = Math.min(.72, 1 - (design.backgroundOverlay ?? 65)/100);
+    }
+  }
+  if (visible(logo) && design.showLogo !== false) media(parent, logo, slide, true);
+  const heading = [design.showRoundTitle !== false && slide.round,
+    design.showQuestionNumber !== false && slide.questionNumber && 'Otázka ' + slide.questionNumber].filter(Boolean);
+  if (heading.length) append(parent, 'strong', heading.join(' · '));
+  if (slide.title) append(parent, 'h2', slide.title);
+  if (slide.text && slide.text !== slide.title) append(parent, 'p', slide.text);
+  slide.options.forEach((v,i) => append(parent, 'div', String.fromCharCode(65+i) + ' · ' + v));
+  for (const id of slide.background) if (id !== slide.logo && id !== slide.backdrop) media(parent, id, slide, true);
+  for (const id of slide.prompt) if (!remote || data.media[id].kind !== 'audio') media(parent, id, slide, false);
+  if (revealed) {
+    if (slide.answer) append(parent, 'strong', slide.answer).className = 'answer';
+    if (slide.explanation) append(parent, 'p', slide.explanation);
+    for (const id of slide.revealed) if (id !== logo && id !== backdrop) media(parent, id, {}, false);
+  }
+}
+function project(slide) {
+  if (!projector || projector.closed) return;
+  const body = projector.document.body;
+  draw(body, slide, true);
+  const fit = () => {
+    let size = parseFloat(projector.getComputedStyle(body).fontSize);
+    while (body.scrollHeight > projector.innerHeight + 2 && size > 18) {
+      size -= 2;
+      body.style.fontSize = size + 'px';
+    }
+  };
+  for (const node of body.querySelectorAll('img,video')) node.addEventListener(node.tagName === 'IMG' ? 'load' : 'loadedmetadata', fit);
+  fit();
+}
+function render() {
+  stop();
+  const anchor = data.slides[current], s = recap || anchor;
+  el('jump').value = current;
+  el('prev').disabled = results ? !results.page : !current;
+  el('next').disabled = results ? (results.page+1)*6 >= results.rows.length : current === data.slides.length-1;
+  el('back').hidden = !results && !recap;
+  el('reveal').disabled = !!results || !s.question;
+  el('reveal').textContent = revealed ? 'Skrýt odpověď' : 'Odhalit odpověď';
+  el('notes').textContent = results ? '' : [s.note && 'Poznámka: ' + s.note, s.answer && 'Pro moderátora: ' + s.answer].filter(Boolean).join('\n');
+  el('recap').replaceChildren();
+  if (anchor.recap && !results) {
+    const before = data.slides.slice(0, current);
+    const from = before.findLastIndex(x => x.boundary || x.recap);
+    before.filter((x,index) => x.question && (anchor.roundId && x.roundId ? x.roundId === anchor.roundId : index > from)).forEach((q,i) => {
+      append(el('recap'), 'button', 'Rekapitulace · ' + (i+1)).onclick = () => { recap = q; revealed = true; render(); };
+    });
+  }
+  draw(el('screen'), s, false);
+  project(s);
+  el('play').disabled = el('stop').disabled = !el('screen').querySelector('audio,video');
+}
+function go(index) {
+  current = index; results = null; revealed = false; recap = null; message(''); render(); persist();
+}
+el('open').onclick = () => {
+  if (!projector || projector.closed) {
+    projector = window.open('', '_blank');
+    if (!projector) return message('Povolte pro tento soubor vyskakovací okna.');
+    projector.opener = null;
+    projector.document.title = 'JustKvíz · Projektor';
+    append(projector.document.head, 'style', document.querySelector('style').textContent);
+    projector.document.body.className = 'project';
+    projector.onresize = () => project(recap || data.slides[current]);
+  }
+  render(); projector.focus();
+};
+el('play').onclick = async () => {
+  stop();
+  const local = Array.from(el('screen').querySelectorAll('audio,video')).at(-1);
+  const target = local.tagName === 'VIDEO' && projector && !projector.closed ? projector.document.querySelector('video[data-asset="' + local.dataset.asset + '"]') || local : local;
+  try { target.currentTime = Number(target.dataset.start); await target.play(); }
+  catch { message('Spusťte přehrávání přímo ovladačem u ukázky.'); }
+};
+el('stop').onclick = stop;
+el('reveal').onclick = () => { revealed = !revealed; render(); };
+el('back').onclick = () => go(current);
+el('prev').onclick = () => { if (results) { results.page--; render(); } else go(current-1); };
+el('next').onclick = () => { if (results) { results.page++; render(); } else go(current+1); };
+el('jump').onchange = e => go(Number(e.target.value));
+el('folder').onclick = () => el('files').click();
+el('files').onchange = e => {
+  chosen.forEach(url => URL.revokeObjectURL(url)); chosen.clear();
+  for (const file of e.target.files) {
+    const path = file.webkitRelativePath.split('/').slice(1).join('/');
+    if (data.paths.includes(path)) chosen.set(path, URL.createObjectURL(file));
+  }
+  el('folder').hidden = true; message(''); render();
+};
+function cell(team, round) { return data.scores.findIndex(s => s.teamId === team.id && s.roundId === round.id); }
+function scoring() {
+  el('scores').replaceChildren();
+  const round = data.rounds[el('round').selectedIndex];
+  for (const team of data.teams) {
+    const index = cell(team, round), label = append(el('scores'), 'label', team.name);
+    const field = append(label, 'input', '');
+    field.type = 'number'; field.min = 0; field.max = 1000; field.step = 0.5;
+    field.value = scores[index] === null ? '' : scores[index]/2;
+    field.oninput = () => {
+      if (!field.validity.valid) { message('Zadejte 0 až 1 000 bodů po půlbodech. Neplatná změna se neuložila.'); return; }
+      scores[index] = field.value === '' ? null : field.valueAsNumber*2;
+      message(''); persist();
+      if (results) go(current);
+    };
+    field.onchange = () => { if (!field.validity.valid) field.value = scores[index] === null ? '' : scores[index]/2; };
+  }
+}
+function show(final) {
+  const rounds = data.rounds.slice(0, final ? data.rounds.length : el('round').selectedIndex+1);
+  const totals = data.teams.map(t => ({ name: t.name, id: t.id, values: rounds.map(r => scores[cell(t,r)]) }));
+  if (!totals.length || totals.some(t => t.values.includes(null))) return message('Doplňte body všem týmům za vybraná kola.');
+  const compare = (a,b) => a < b ? -1 : a > b ? 1 : 0;
+  const ordered = totals.map(t => ({ ...t, points: t.values.reduce((a,b) => a+b,0)/2 }))
+    .sort((a,b) => b.points-a.points || compare(a.name.normalize(), b.name.normalize()) || compare(a.id,b.id));
+  let rank = 0;
+  const rows = ordered.map((t,i) => {
+    if (!i || ordered[i-1].points !== t.points) rank++;
+    return rank + '. ' + t.name + ' · ' + t.points.toLocaleString('cs');
+  });
+  results = { rows, page: 0, mode: final ? 'final' : 'interim', title: final ? 'Konečné výsledky' : 'Průběžné výsledky · ' + rounds.at(-1).title };
+  message(''); render();
+}
+el('interim').onclick = () => show(false);
+el('final').onclick = () => show(true);
+el('round').onchange = scoring;
+el('save').onclick = () => {
+  const { eventId, exportId, issuedAt } = data;
+  const payload = { format: 'justkviz-results-1', eventId, exportId, issuedAt, observedAt: Math.max(issuedAt, Date.now()),
+    scores: data.scores.map((s,i) => ({ ...s, value: scores[i] })) };
+  const link = document.createElement('a');
+  link.download = 'JustKviz-vysledky.json';
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(payload)], {type:'application/json'}));
+  link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+};
+el('title').textContent = data.title;
+data.slides.forEach((s,i) => { append(el('jump'), 'option', s.position + ' · ' + (s.title || s.text || 'Snímek')).value = i; });
+data.rounds.forEach(r => append(el('round'), 'option', r.title));
+if (!data.teams.length) el('warning').textContent = 'V záloze nejsou potvrzené týmy. Kvíz můžete promítat bez bodování.';
+scoring(); render();
+</script></body></html>

@@ -1,4 +1,5 @@
 import { eventScoringEpoch } from '@filmovy-kviz/quiz-domain';
+import { preparePortable } from './portable.js';
 import { offlineMediaRecommendations } from './readiness.js';
 import { getFirestore, Timestamp, type Transaction } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
@@ -129,8 +130,15 @@ async function checkOfflineEvent(eventId: string, auth: Parameters<typeof readOf
     mediaCounts: countOfflineMedia(verifiedKinds), mediaBytes: total, expiresAtMs, issues };
 }
 
-export const prepareOfflineEvent = onCall(issuanceOptions, async (request): Promise<PrepareOfflineEventResponse> => {
+export const prepareOfflineEvent = onCall(issuanceOptions, async (request): Promise<PrepareOfflineEventResponse | Awaited<ReturnType<typeof preparePortable>>> => {
   request.rawRequest.res?.setHeader('Cache-Control', 'no-store');
+  if (offlineRecord(request.data).format === 'zip') {
+    const input = offlineInput(request.data, ['eventId', 'format', 'expectedActorId', 'expectedSnapshotId']);
+    const eventId = offlineId(input.eventId);
+    assertExpectedActor(input, request.auth?.uid);
+    return preparePortable(eventId, offlineId(input.expectedSnapshotId), request.auth,
+      requireOfflineRuntime(eventId, request.rawRequest.get('origin'), 'issue'));
+  }
   const input = offlineInput(request.data, ['eventId', 'requestId', 'expectedSnapshotId', 'expectedActorId']), eventId = offlineId(input.eventId), requestId = offlineId(input.requestId);
   const expectedSnapshotId = 'expectedSnapshotId' in input ? offlineId(input.expectedSnapshotId) : undefined;
   const scope = requireOfflineRuntime(eventId, request.rawRequest.get('origin'), 'issue');

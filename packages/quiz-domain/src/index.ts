@@ -15,6 +15,7 @@ export * from './access.js';
 export * from './event-management.js';
 export * from './local-image-backup.js';
 export * from './offline-event.js';
+export * from './portable.js';
 export * from './scoring.js';
 export * from './media-readiness.js';
 

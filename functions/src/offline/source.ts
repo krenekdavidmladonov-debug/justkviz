@@ -71,7 +71,7 @@ export function offlineSlides(snapshot: Record<string, unknown>, slides: { id: s
 }
 
 /** Every source query is in the same transaction as the baseline checks/writes. No contacts leave this module. */
-export async function readOfflineSource(tx: Transaction, eventId: string, auth: AuthIdentity, operational = true) {
+export async function readOfflineSource(tx: Transaction, eventId: string, auth: AuthIdentity, operational = true, portable = false) {
   const member = await authorize(auth, offlinePermissions, { kind: 'event', id: eventId }, tx);
   const db = getFirestore(), eventRef = db.doc('events/' + eventId), event = (await tx.get(eventRef)).data();
   if (!event) throw offlineUnavailable();
@@ -91,10 +91,12 @@ export async function readOfflineSource(tx: Transaction, eventId: string, auth: 
     tx.get(eventRef.collection('registrations').where('status', '==', 'accepted').limit(limits.teams + 1)),
     tx.get(db.collection('sessions').where('eventId', '==', eventId).limit(201)),
   ]);
-  if (roster.empty) throw new HttpsError('resource-exhausted', 'Přidejte alespoň jeden potvrzený tým.', { offlineCheck: 'teams' });
+  // The transaction limit for importing results need not prevent playing a larger evening.
+  const cellLimit = portable ? limits.teams * limits.rounds : limits.scoreCells;
+  if (roster.empty && !portable) throw new HttpsError('resource-exhausted', 'Přidejte alespoň jeden potvrzený tým.', { offlineCheck: 'teams' });
   if (slides.size === 0 || slides.size > limits.slides || slides.size !== snapshot.slideCount || rounds.size === 0 || rounds.size > limits.rounds
     || rounds.size !== snapshot.roundCount || roster.size > limits.teams || sessions.size > 200
-    || rounds.size * roster.size > limits.scoreCells) throw new HttpsError('resource-exhausted', 'Offline kvíz překračuje limit snímků, kol, týmů nebo 200 bodovacích buněk.');
+    || rounds.size * roster.size > cellLimit) throw new HttpsError('resource-exhausted', 'Offline kvíz překračuje limit snímků, kol, týmů nebo 200 bodovacích buněk.');
   const normalizedRounds: OfflineRound[] = rounds.docs.map(row => {
     const data = row.data();
     if (typeof data.title !== 'string' || !data.title.trim() || !Number.isSafeInteger(data.position) || data.position < 1) throw offlineUnavailable();
@@ -115,10 +117,10 @@ export async function readOfflineSource(tx: Transaction, eventId: string, auth: 
   const teamGroups = Array.from({ length: Math.ceil(teams.length / 30) }, (_, index) => teams.slice(index * 30, index * 30 + 30).map(team => team.id));
   const targets = teams.flatMap(team => normalizedRounds.map(round => scoreCollection.doc(storedDigest([team.id, round.id]))));
   const [queries, canonical] = await Promise.all([
-    Promise.all(teamGroups.map(ids => tx.get(scoreCollection.where('teamId', 'in', ids).limit(limits.scoreCells + 1)))),
-    tx.getAll(...targets),
+    Promise.all(teamGroups.map(ids => tx.get(scoreCollection.where('teamId', 'in', ids).limit(cellLimit + 1)))),
+    targets.length ? tx.getAll(...targets) : [],
   ]);
-  if (queries.reduce((count, query) => count + query.size, 0) > limits.scoreCells)
+  if (queries.reduce((count, query) => count + query.size, 0) > cellLimit)
     throw new HttpsError('resource-exhausted', 'Body potvrzených týmů překračují limit 200 bodovacích buněk.');
   const scores = new Map([...queries.flatMap(query => query.docs), ...canonical.filter(row => row.exists)].map(row => [row.id, row] as const));
   const existing = new Map<string, OfflineScore>();
@@ -141,7 +143,10 @@ export async function readOfflineSource(tx: Transaction, eventId: string, auth: 
   delete offlineRecord(structuralEvent.scoring).started;
   const structuralDigest = storedDigest({ event: structuralEvent, snapshot, slides: slides.docs.map(row => [row.id, row.data()]),
     rounds: rounds.docs.map(row => [row.id, row.data()]), teams, sessions: sessions.docs.map(row => [row.id, row.data()]) });
-  return { member, eventRef, event, snapshot, snapshotId, quizId, quizRevision: assignment.quizRevision as number,
+  // Navigation and ending the online projection must not invalidate a portable backup.
+  const portableDigest = portable ? storedDigest({ assignment, snapshot, slides: frozenSlides, rounds: normalizedRounds, teams,
+    scoring: structuralEvent.scoring }) : undefined;
+  return { member, eventRef, event, snapshot, portableDigest, snapshotId, quizId, quizRevision: assignment.quizRevision as number,
     rounds: normalizedRounds, teams, baseScores, slides: frozenSlides, baselineDigest, structuralDigest,
     activeOnline: sessions.docs.some(row => row.data().status !== 'ended'),
     rawRecords: [{ level: 'root' as const, position: 0, data: snapshot }, ...rounds.docs.map(row => ({ level: 'round' as const, position: 0, data: row.data() })),

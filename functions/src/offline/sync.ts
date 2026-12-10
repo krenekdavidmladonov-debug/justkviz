@@ -9,6 +9,7 @@ import { authorize, freshIdentity, type AuthIdentity } from '../access/authoriza
 import { calculateFinalResults } from '../leaderboard/model.js';
 import { buildPublicSessionState } from '../live/publication.js';
 import { initialFinal } from '../final-reveal/model.js';
+import { portablePin } from './portable.js';
 import { offlineDigest } from './signing.js';
 import { exportAssets, exportMediaPins, pinnedMedia } from './prepare.js';
 import { offlineCors, requireOfflineRuntime, type OfflineScope } from './activation.js';
@@ -21,13 +22,13 @@ interface ScoreHistory {
   revision: number; previousHalfPoints: number | null; halfPoints: number | null; reason: string;
   resolutionChoice?: 'offline'; resolutionDigest?: string; serverResolution?: true;
 }
-function replay(manifest: OfflineEventManifest, operations: readonly OfflineOperation[]) {
+function replay(manifest: OfflineEventManifest, operations: readonly OfflineOperation[], portable: boolean) {
   let state = initialOfflineState(manifest), previousTime = manifest.issuedAtMs;
   const history: ScoreHistory[] = [];
   for (const operation of operations) {
     const { hash, ...content } = operation;
     if (offlineDigest(offlineOperationContent(content)) !== hash || operation.observedAtMs < previousTime
-      || operation.observedAtMs < manifest.issuedAtMs || operation.observedAtMs > manifest.expiresAtMs) throw new HttpsError('invalid-argument', 'Pořadí, čas nebo obsah uložené historie nesouhlasí.');
+      || operation.observedAtMs < manifest.issuedAtMs || (!portable && operation.observedAtMs > manifest.expiresAtMs)) throw new HttpsError('invalid-argument', 'Pořadí, čas nebo obsah uložené historie nesouhlasí.');
     if (operation.type === 'round-scores') {
       for (const change of operation.payload.changes) {
         const previous = state.scores.find(score => score.teamId === change.teamId && score.roundId === operation.payload.roundId);
@@ -71,7 +72,12 @@ async function boundExport(tx: Transaction, auth: AuthIdentity, eventId: string,
   const event = eventDoc!.data(), record = exportDoc!.data();
   if (!event || ['trash', 'deleting', 'archived'].includes(eventDisposition(event)) || !record || record.exportId !== exportId
     || record.actorId !== member.uid || record.membershipVersion !== member.version) throw new HttpsError('permission-denied', 'Původní offline oprávnění již neodpovídá aktuálnímu přístupu k akci. Data zůstala místně uložená.');
-  assertOfflineExportContext(record, scope, eventId);
+  if (record.schemaVersion === 2) {
+    const seed = offlineRecord(record.manifestSeed);
+    if (seed.environment !== scope.environment || seed.audience !== scope.audience || seed.actorId !== member.uid
+      || seed.membershipVersion !== member.version || seed.sessionId !== record.sessionId
+      || offlineRecord(seed.event).id !== eventId || seed.exportId !== exportId) throw offlineUnavailable();
+  } else assertOfflineExportContext(record, scope, eventId);
   if ((record.scoringEpoch ?? 0) !== eventScoringEpoch(event.scoring)) throw new HttpsError('aborted', 'Body akce byly smazány. Ze starého offline průběhu je nelze obnovit. Připravte nový offline soubor.');
   return { member, event, record, exportRef: exportDoc!.ref };
 }
@@ -101,7 +107,8 @@ function parseRequest(data: unknown, commit: boolean) {
 }
 async function previewIn(tx: Transaction, auth: AuthIdentity, input: ReturnType<typeof parseRequest>, scope: OfflineScope) {
   const bound = await boundExport(tx, auth, input.eventId, input.exportId, scope), manifest = await storedManifest(tx, bound.record, input.eventId);
-  const replayed = replay(manifest, input.operations), local = summary(manifest, replayed.state, replayed.history.length, input.operations.length);
+  const portable = bound.record.schemaVersion === 2;
+  const replayed = replay(manifest, input.operations, portable), local = summary(manifest, replayed.state, replayed.history.length, input.operations.length);
   // A fresh, explicit online completion is a server action, never a forged backdated offline end.
   if (input.completeRecovery && replayed.state.status === 'active') local.complete = result(manifest, replayed.state.scores).complete;
   const receipt = bound.record.receipt as OfflineSyncReceipt | undefined;
@@ -113,22 +120,35 @@ async function previewIn(tx: Transaction, auth: AuthIdentity, input: ReturnType<
       preview: { exportId: input.exportId, previewDigest: String(bound.record.previewDigest), conflicts: [], server: merged, local, merged,
         resolutionAllowed: false, resolutions: input.resolutions } satisfies OfflineSyncPreview };
   }
-  const current = await readOfflineSource(tx, input.eventId, auth), conflicts: OfflineSyncConflict[] = [], scoreConflicts: OfflineSyncConflict[] = [];
+  const current = await readOfflineSource(tx, input.eventId, auth, true, portable), conflicts: OfflineSyncConflict[] = [], scoreConflicts: OfflineSyncConflict[] = [];
   if (current.snapshotId !== manifest.snapshot.id) conflicts.push({ reason: 'Akce nyní používá jiný uzamčený kvíz. Původní data se nepřepíšou.' });
   if (current.activeOnline) conflicts.push({ reason: 'Běží online projekce. Nejprve ji bezpečně ukončete; poté zkontrolujte rozdíly.' });
   for (const base of manifest.baseScores) {
     const online = current.baseScores.find(score => score.teamId === base.teamId && score.roundId === base.roundId);
     const localScore = replayed.state.scores.find(score => score.teamId === base.teamId && score.roundId === base.roundId);
     if (!online || online.revision !== base.revision || online.halfPoints !== base.halfPoints)
-      scoreConflicts.push({ teamId: base.teamId, roundId: base.roundId, reason: 'Online body se od přípravy změnily.', base, ...(online ? { online } : {}), ...(localScore ? { local: localScore } : {}) });
+      scoreConflicts.push({ teamId: base.teamId, roundId: base.roundId,
+        ...(portable ? { team: manifest.teams.find(t => t.id === base.teamId)?.name, round: manifest.rounds.find(r => r.id === base.roundId)?.title } : {}), reason: 'Online body se od přípravy změnily.', base, ...(online ? { online } : {}), ...(localScore ? { local: localScore } : {}) });
   }
   for (const { reference, pin } of exportMediaPins(bound.record)) {
     const parsed = parseQuizAsset(reference)!;
     const media = (await tx.get(getFirestore().doc('quizzes/' + parsed.quizId + '/mediaAssets/' + parsed.assetId))).data();
     if (!media || storedDigest(pinnedMedia(media)) !== storedDigest(pin)) conflicts.push({ reason: 'Vlastní médium bylo nahrazeno nebo změnilo generaci.' });
   }
-  const structuralMatch = typeof bound.record.structuralDigest === 'string' && current.structuralDigest === bound.record.structuralDigest;
-  if (current.baselineDigest !== bound.record.baselineDigest && (!structuralMatch || !scoreConflicts.length))
+  if (portable) {
+    const pinned = Object.values(offlineRecord(bound.record.sources)).map(offlineRecord).filter(entry => entry.pin);
+    const refs = pinned.map(entry => {
+      const parsed = parseQuizAsset(entry.reference);
+      if (!parsed || parsed.quizId !== manifest.snapshot.quizId) throw offlineUnavailable();
+      return getFirestore().doc(`quizzes/${parsed.quizId}/mediaAssets/${parsed.assetId}`);
+    });
+    const assets = refs.length ? await tx.getAll(...refs) : [];
+    if (assets.some((row, i) => !row.exists || portablePin(row.data()!) !== pinned[i]!.pin)) {
+      conflicts.push({ reason: 'Vlastní médium bylo nahrazeno nebo změnilo generaci.' });
+    }
+  }
+  const structuralMatch = typeof bound.record.structuralDigest === 'string' && (portable ? current.portableDigest : current.structuralDigest) === bound.record.structuralDigest;
+  if (portable ? !structuralMatch : current.baselineDigest !== bound.record.baselineDigest && (!structuralMatch || !scoreConflicts.length))
     conflicts.push({ reason: 'Online akce, seznam týmů, výsledky nebo průběh se od přípravy změnily.' });
   const resolutionAllowed = structuralMatch && conflicts.length === 0 && scoreConflicts.length > 0;
   if (input.resolutions.length && !resolutionAllowed) throw new HttpsError('failed-precondition', 'Změna kvízu, týmů nebo průběhu neumožňuje bezpečně sloučit body. Původní data zůstala zachovaná.');
@@ -171,10 +191,16 @@ async function previewIn(tx: Transaction, auth: AuthIdentity, input: ReturnType<
   const currentManifest = { ...manifest, rounds: current.rounds, teams: current.teams, baseScores: current.baseScores };
   const serverResult = result(currentManifest, current.baseScores);
   const server = { scoreChanges: 0, operationCount: 0, rows: serverResult.rows, complete: serverResult.complete };
+  const changes = portable ? importState.scores.flatMap(score => {
+    const before = current.baseScores.find(cell => cell.teamId === score.teamId && cell.roundId === score.roundId);
+    if (!before || before.halfPoints === score.halfPoints) return [];
+    return [{ team: manifest.teams.find(t => t.id === score.teamId)!.name, round: manifest.rounds.find(r => r.id === score.roundId)!.title,
+      before: before.halfPoints, after: score.halfPoints }];
+  }) : undefined;
   const previewDigest = offlineDigest(canonicalOfflineJson([input.exportId, input.decisionDigest, current.baselineDigest, replayed.state.headHash, conflicts]));
   return { ...bound, manifest, current, ...replayed, importState, importHistory, receipt: undefined,
     preview: { exportId: input.exportId, previewDigest, conflicts, server, local, resolutionAllowed, resolutions: input.resolutions,
-      ...(merged ? { merged } : {}) } satisfies OfflineSyncPreview };
+      ...(merged ? { merged } : {}), ...(changes ? { changes } : {}) } satisfies OfflineSyncPreview };
 }
 
 export const previewOfflineSync = onCall(options, async request => {
@@ -216,7 +242,7 @@ export const commitOfflineSync = onCall(options, async request => {
     const response: OfflineSyncReceipt = { exportId: input.exportId, sessionId, receiptId: versionId, headHash: state.headHash,
       operationCount: input.operations.length, rows: final.rows, replayed: false,
       ...(input.completeRecovery && state.status === 'active' ? { completedFromRecovery: true as const } : {}) };
-    const completeRecord = { ...value.record, status: 'synchronized', receipt: response, previewDigest: value.preview.previewDigest,
+    const completeRecord = { ...value.record, ...(value.record.schemaVersion === 2 ? { sources: [] } : {}), status: 'synchronized', receipt: response, previewDigest: value.preview.previewDigest,
       journalDigest: input.journalDigest, journal: input.operations, resolutions: input.resolutions, completeRecovery: input.completeRecovery,
       decisionDigest: input.decisionDigest, synchronizedAt: now };
     if (Buffer.byteLength(canonicalOfflineJson({ ...completeRecord, synchronizedAt: now.toMillis(), createdAt: null })) > 900 * 1024)

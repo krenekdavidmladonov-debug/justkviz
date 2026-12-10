@@ -1,0 +1,98 @@
+import { afterEach, expect, test, vi } from 'vitest';
+import { portableAssetDelivery } from '../functions/src/offline/portable';
+import type { PortableBackup } from '../packages/quiz-domain/src/portable';
+import { writeZip, warnings } from '../apps/web/src/features/offline/portableZip';
+import { readResults } from '../apps/web/src/features/offline/portableResults';
+
+vi.mock('../apps/web/src/services/firebase/auth', () => ({ getFirebaseAuth: () => ({
+  currentUser: { uid: 'actor', getIdToken: () => Promise.resolve('demo') },
+}) }));
+vi.mock('../apps/web/src/services/firebase/mediaEndpoint', () => ({ quizMediaEndpoint: () => new URL('http://127.0.0.1:5001/media') }));
+afterEach(() => vi.unstubAllGlobals());
+
+function backup(): PortableBackup {
+  return { title: 'Zkouška </script>', exportId: 'a'.repeat(64), eventId: 'example', startsAt: 1, issuedAt: 1,
+    teams: [], scores: [], slides: [], rounds: [], cues: [], results: { interim: [], final: [] },
+    media: [{ index: 0, kind: 'video', positions: [2, 3] }] };
+}
+
+test('private Drive fits exactly one part, larger files are skipped without affecting Storage or the rest of the ZIP', async () => {
+  const size = 8 * 1024 * 1024, reason = 'soubor je pro zálohu příliš velký';
+  for (const marker of [{ drive: {} }, { storageBackend: 'drive' }, { generation: 'drive:abc' }]) {
+    expect(portableAssetDelivery({ ...marker, size })).toEqual({ drive: true, missing: undefined });
+    expect(portableAssetDelivery({ ...marker, size: size + 1 })).toEqual({ drive: true, missing: reason });
+  }
+  expect(portableAssetDelivery({ generation: '123', size: size + 1 })).toEqual({ drive: false, missing: undefined });
+  const content = backup(), parts: Uint8Array[] = [];
+  content.media[0]!.missing = portableAssetDelivery({ storageBackend: 'drive', size: size + 1 }).missing;
+  content.media.push({ index: 1, kind: 'image', positions: [4] });
+  const fetcher = vi.fn().mockResolvedValue(new Response(new Uint8Array(24), {
+    headers: { 'Content-Type': 'image/png', 'X-Total-Bytes': '24', ETag: 'image' },
+  }));
+  vi.stubGlobal('fetch', fetcher);
+  await writeZip(new WritableStream({ write(chunk) { parts.push(chunk); } }), content, 'actor', new AbortController().signal, () => undefined);
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(warnings(content)).toEqual([2, 3].map(n => 'Snímek ' + n + ': médium chybí (' + reason + ')'));
+  const zip = Buffer.concat(parts).toString();
+  expect(zip).toContain('media/1.png');
+  expect(zip).not.toContain('media/0.mp4');
+  expect(zip).toContain('Snímek 3: médium chybí (' + reason + ')');
+});
+
+test('an interrupted or changed second part leaves a valid archive with warnings for every slide and no partial media', async () => {
+  const part = 8 * 1024 * 1024;
+  const response = (size: number, tag: string) => new Response(new Uint8Array(size), {
+    headers: { 'Content-Type': 'video/mp4', 'X-Total-Bytes': String(part + 20), ETag: tag },
+  });
+  const fetcher = vi.fn().mockResolvedValueOnce(response(part, 'one')).mockResolvedValueOnce(response(20, 'two'));
+  vi.stubGlobal('fetch', fetcher);
+  const content = backup(), parts: Uint8Array[] = [];
+  await writeZip(new WritableStream({ write(chunk) { parts.push(chunk); } }), content, 'actor', new AbortController().signal, () => undefined);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(warnings(content)).toHaveLength(2);
+  const zip = Buffer.concat(parts);
+  expect(zip.readUInt32LE(zip.length-22)).toBe(0x06054b50);
+  expect(zip.toString()).not.toContain('media/0.mp4');
+  expect(zip.toString()).toContain('Snímek 3: médium chybí');
+  expect(zip.toString().split('</html>')[0]).not.toContain('Zkouška </script>');
+});
+
+test('cancel aborts the writable file without completing a partial ZIP', async () => {
+  const abort = vi.fn(), close = vi.fn(), controller = new AbortController();
+  const stream = new WritableStream<Uint8Array<ArrayBuffer>>({ abort, close });
+  await expect(writeZip(stream, backup(), 'actor', controller.signal, () => controller.abort())).rejects.toMatchObject({ name: 'AbortError' });
+  expect(abort).toHaveBeenCalledOnce();
+  expect(close).not.toHaveBeenCalled();
+});
+
+test('results parser rejects wrong events, duplicate rows, missing and fractional half points', async () => {
+  const base = { teamId: 'team', roundId: 'round', revision: 0, halfPoints: null, value: 3 };
+  const file = (scores: unknown[]) => new File([JSON.stringify({ format: 'justkviz-results-1', eventId: 'event', exportId: 'b'.repeat(64),
+    observedAt: 1000, scores })], 'results.json');
+  await expect(readResults(file([base]), 'other')).rejects.toThrow();
+  await expect(readResults(file([base, base]), 'event')).rejects.toThrow();
+  for (const value of [null, -1, 1.5, 2001]) await expect(readResults(file([{ ...base, value }]), 'event')).rejects.toThrow();
+  expect((await readResults(file([base]), 'event')).operations.map(op => op.type)).toEqual(['start', 'round-scores', 'end']);
+});
+
+test('a 256 MiB archive flows to a backpressured sink in bounded writes', async () => {
+  const part = 8 * 1024 * 1024, bytes = new Uint8Array(part);
+  let requests = 0, written = 0, maxWrite = 0;
+  vi.stubGlobal('fetch', () => {
+    requests++;
+    return Promise.resolve(new Response(bytes, { headers: {
+      'Content-Type': 'video/mp4', 'X-Total-Bytes': String(2 * part), ETag: 'stable',
+    } }));
+  });
+  const content = backup();
+  content.media = Array.from({ length: 16 }, (_, index) => ({ index, positions: [1], kind: 'video' }));
+  const sink = new WritableStream<Uint8Array<ArrayBuffer>>({
+    write(chunk) { written += chunk.length; maxWrite = Math.max(maxWrite, chunk.length); return Promise.resolve(); },
+  });
+  const size = await writeZip(sink, content, 'actor', new AbortController().signal, () => undefined);
+  expect(size).toBe(written);
+  expect(requests).toBe(32);
+  expect(written).toBeGreaterThan(256 * 1024 * 1024);
+  expect(maxWrite).toBeLessThanOrEqual(2 * part);
+  expect(warnings(content)).toEqual([]);
+}, 30000);
