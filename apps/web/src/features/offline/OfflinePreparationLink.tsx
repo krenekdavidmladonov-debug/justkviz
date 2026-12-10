@@ -46,7 +46,9 @@ export function OfflinePreparationLink({ eventId, snapshotId, actorId, can }: {
     const copy = structuredClone(backup!);
     controller.current = new AbortController();
     setBytes(0);
-    const size = await saveZip(copy, actorId, controller.current.signal, setBytes);
+    const size = await saveZip(copy, actorId, controller.current.signal, setBytes, () => {
+      setBackup({ ...copy, media: structuredClone(copy.media) });
+    });
     setBackup(copy);
     const count = copy.media.filter(item => item.missing).length;
     setMessage('Záloha je připravená · ' + mb(size) + '. V uloženém ZIPu chybí médií: ' + count

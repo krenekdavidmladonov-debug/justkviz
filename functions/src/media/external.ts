@@ -11,6 +11,19 @@ export const maxExternalBytes = portableFileBytes;
 export interface MediaPart { bytes: Buffer; total: number; contentType: string; etag: string }
 const unavailable = () => new Error('MEDIA_UNAVAILABLE');
 
+// Only these normalized hints may cross the gateway. Never forward provider headers or bodies.
+export class ExternalMediaLimited extends Error {
+  readonly retryAfter: number | 'default' | 'stop';
+
+  constructor(readonly status: 429 | 503, header?: string) {
+    super('EXTERNAL_MEDIA_LIMITED');
+    const value = header?.trim() ?? '';
+    const seconds = /^\d+$/u.test(value) ? Number(value)
+      : value.endsWith(' GMT') ? Math.ceil((Date.parse(value) - Date.now()) / 1000) : NaN;
+    this.retryAfter = seconds > 15 ? 'stop' : seconds >= 0 ? seconds : 'default';
+  }
+}
+
 function downloadUrl(source: string) {
   const url = imageSourceUrl(source);
   // Public share links only. Private Drive assets always go through readDriveAsset.
@@ -40,7 +53,7 @@ export async function externalPart(source: string, kind: string, offset: number,
   if (!Number.isSafeInteger(offset) || offset < 0 || offset >= maxExternalBytes || offset % partBytes) throw unavailable();
   const resolve = transport.resolve ?? (async host => (await lookup(host, { all: true, family: 4 })).map(item => item.address));
   const send = transport.request ?? request;
-  const deadline = Date.now() + (transport.timeoutMillis ?? 30000);
+  const deadline = Date.now() + Math.min(transport.timeoutMillis ?? Infinity, 30_000);
   let url = downloadUrl(source);
   for (let hop = 0; hop <= 3; hop++) {
     let timer: NodeJS.Timeout | undefined;
@@ -54,6 +67,11 @@ export async function externalPart(source: string, kind: string, offset: number,
         headers: { 'User-Agent': 'JustKviz-Media/1', 'Accept-Encoding': 'identity', Range: 'bytes=' + offset + '-' + (offset + partBytes - 1) } }, res => {
         res.on('error', fail);
         const { statusCode: status, headers } = res;
+        if (status === 429 || status === 503) {
+          reject(new ExternalMediaLimited(status, headers['retry-after']));
+          res.destroy();
+          return;
+        }
         if ([301,302,303,307,308].includes(status ?? 0) && headers.location) {
           res.destroy();
           try { accept(imageSourceUrl(new URL(headers.location, url).href)); } catch { fail(); }

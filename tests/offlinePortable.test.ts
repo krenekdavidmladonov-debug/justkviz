@@ -9,13 +9,124 @@ vi.mock('../apps/web/src/services/firebase/auth', () => ({ getFirebaseAuth: () =
   currentUser: { uid: 'actor', getIdToken: () => Promise.resolve('demo') },
 }) }));
 vi.mock('../apps/web/src/services/firebase/mediaEndpoint', () => ({ quizMediaEndpoint: () => new URL('http://127.0.0.1:5001/media') }));
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 function backup(): PortableBackup {
   return { title: 'Zkouška </script>', exportId: 'a'.repeat(64), eventId: 'example', startsAt: 1, issuedAt: 1,
     teams: [], scores: [], slides: [], rounds: [], cues: [], results: { interim: [], final: [] },
     media: [{ index: 0, kind: 'video', positions: [2, 3] }] };
 }
+
+const limited = (status = 429, hint = 'default') => new Response(null, {
+  status, headers: { 'X-JustKviz-Source-Retry': hint },
+});
+const image = () => new Response(new Uint8Array([137, 80, 78, 71]), {
+  headers: { 'Content-Type': 'image/png', 'X-Total-Bytes': '4', ETag: 'image' },
+});
+function images(count = 1) {
+  const content = backup();
+  content.media = Array.from({ length: count }, (_, index) => ({ index, kind: 'image', positions: [index + 1] }));
+  return content;
+}
+async function archive(content: PortableBackup, signal = new AbortController().signal, onMissing?: () => void) {
+  const parts: Uint8Array[] = [];
+  await writeZip(new WritableStream({ write(chunk) { parts.push(chunk); } }), content, 'actor', signal, () => undefined, onMissing);
+  const zip = Buffer.concat(parts);
+  expect(zip.readUInt32LE(zip.length - 22)).toBe(0x06054b50);
+  return zip.toString();
+}
+
+test.each([
+  { status: 429, hint: 'default', waits: [2] },
+  { status: 429, hint: 'default', waits: [2, 5] },
+  { status: 503, hint: '15', waits: [15] },
+  { status: 503, hint: 'default', waits: [2, 5] },
+])('retries $status in the browser and archives the image after $waits seconds', async ({ status, hint, waits }) => {
+  vi.useFakeTimers();
+  const content = images();
+  const fetcher = vi.fn((): Promise<Response> => Promise.resolve(image()));
+  for (let i = 0; i < waits.length; i++) fetcher.mockResolvedValueOnce(limited(status, hint));
+  vi.stubGlobal('fetch', fetcher);
+  const pending = archive(content);
+  for (const [i, seconds] of waits.entries()) {
+    await vi.advanceTimersByTimeAsync(seconds * 1000 - 1);
+    expect(fetcher).toHaveBeenCalledTimes(i + 1);
+    await vi.advanceTimersByTimeAsync(1);
+  }
+  expect(await pending).toContain('media/0.png');
+  expect(fetcher).toHaveBeenCalledTimes(waits.length + 1);
+  expect(warnings(content)).toEqual([]);
+});
+
+test.each(['stop', 'default'])('finishes a serial ZIP after a source limit (%s) and retries on a new save', async hint => {
+  vi.useFakeTimers();
+  const content = images(2), order: string[] = [], during: string[][] = [];
+  let active = 0, peak = 0, blocked = true;
+  vi.stubGlobal('fetch', async (url: URL) => {
+    const index = url.searchParams.get('index')!;
+    order.push(index);
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    active--;
+    return index === '0' && blocked ? limited(429, hint) : image();
+  });
+  const pending = archive(content, undefined, () => during.push(warnings(content)));
+  await vi.advanceTimersByTimeAsync(hint === 'stop' ? 20 : 7040);
+  const zip = await pending;
+  expect(order).toEqual(hint === 'stop' ? ['0', '1'] : ['0', '0', '0', '1']);
+  expect(peak).toBe(1);
+  const reason = 'Zdroj dočasně omezil stahování. Zkuste zálohu stáhnout později.';
+  const warning = 'Snímek 1: médium chybí (' + reason + ')';
+  expect(during).toEqual([[warning]]);
+  expect(warnings(content)).toEqual(during[0]);
+  expect(zip).not.toContain('media/0.png');
+  expect(zip).toContain('media/1.png');
+  expect(zip).toContain('"missing":"' + reason + '"');
+  expect(zip).toContain(warning);
+  blocked = false;
+  const again = archive(content);
+  await vi.advanceTimersByTimeAsync(20);
+  expect(await again).toContain('media/0.png');
+  expect(warnings(content)).toEqual([]);
+});
+
+test.each([403, 404, 200, 429, 503])('does not retry HTML or an unmarked gateway error (%i)', async status => {
+  const fetcher = vi.fn().mockResolvedValue(new Response('<html>', { status, headers: { 'Content-Type': 'text/html' } }));
+  vi.stubGlobal('fetch', fetcher);
+  const content = images();
+  expect(await archive(content)).not.toContain('media/0.png');
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(content.media[0]!.missing).toBe('soubor není dostupný nebo má nepodporovaný formát');
+});
+
+test('cancel during source backoff stops immediately without another request', async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController(), fetcher = vi.fn().mockResolvedValue(limited(503, '15'));
+  vi.stubGlobal('fetch', fetcher);
+  const pending = archive(images(), controller.signal);
+  await vi.advanceTimersByTimeAsync(100);
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test.each([true, false])('retries just the interrupted byte range, stable ETag = %s', async stable => {
+  vi.useFakeTimers();
+  const part = 8 * 1024 * 1024, offsets: string[] = [];
+  vi.stubGlobal('fetch', (url: URL) => {
+    offsets.push(url.searchParams.get('offset')!);
+    if (offsets.length === 2) return Promise.resolve(limited(503));
+    return Promise.resolve(new Response(new Uint8Array(offsets.length === 1 ? part : 1), {
+      headers: { 'Content-Type': 'video/mp4', 'X-Total-Bytes': String(part + 1), ETag: stable ? 'same' : String(offsets.length) },
+    }));
+  });
+  const content = backup(), pending = archive(content);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect((await pending).includes('media/0.mp4')).toBe(stable);
+  expect(offsets).toEqual(['0', String(part), String(part)]);
+  expect(content.media[0]!.missing).toBe(stable ? undefined : 'soubor není dostupný nebo má nepodporovaný formát');
+});
 
 test('private Drive accepts 300 MiB, larger files are skipped without affecting Storage or the rest of the ZIP', async () => {
   const size = 300 * 1024 * 1024, reason = 'soubor je pro zálohu příliš velký';

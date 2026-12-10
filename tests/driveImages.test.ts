@@ -192,6 +192,26 @@ test.each([
   expect((await externalPart(url, 'image', 0, transport)).bytes).toEqual(png);
 });
 
+test('portable media discards a throttled HTML response immediately and normalizes only safe retry hints', async () => {
+  const now = Date.UTC(2026, 11, 10, 12);
+  vi.useFakeTimers({ now });
+  try {
+    for (const [status, header, retryAfter] of [
+      [429, undefined, 'default'], [503, '0', 0], [429, '15', 15], [429, '16', 'stop'], [429, '600', 'stop'],
+      [503, 'private-provider-detail', 'default'], [503, new Date(now + 7000).toUTCString(), 7],
+      [429, new Date(now + 16000).toUTCString(), 'stop'],
+    ] as const) {
+      const { transport, send, responses } = fixture([{ status, headers: { 'retry-after': header, 'content-type': 'text/html' },
+        chunks: [Buffer.from('<html>private-provider-detail</html>')] }]);
+      await expect(externalPart('https://media.example.org/image', 'image', 0, transport))
+        .rejects.toMatchObject({ message: 'EXTERNAL_MEDIA_LIMITED', status, retryAfter });
+      expect(send).toHaveBeenCalledOnce();
+      expect(responses[0]).toMatchObject({ destroyed: true, emittedBytes: 0 });
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  } finally { vi.useRealTimers(); }
+});
+
 test('portable media validates every redirect, pins DNS, refuses private networks and HTTP', async () => {
   const url = 'https://media.example.org/clip';
   const redirect = { status: 302, headers: { location: 'https://next.example.org/a' } };
@@ -217,7 +237,7 @@ test('portable media validates every redirect, pins DNS, refuses private network
 test('portable media rejects MIME spoofing, SVG, unbounded bodies, broken ranges and slow responses', async () => {
   const url = 'https://cdn.example.org/a';
   const cases: Plan[] = [
-    { headers: { 'content-type': 'text/html' } }, { headers: { 'content-type': 'image/svg+xml' } },
+    { status: 403 }, { status: 404 }, { headers: { 'content-type': 'text/html' } }, { headers: { 'content-type': 'image/svg+xml' } },
     { chunks: [Buffer.from('<html>')] }, { headers: { 'content-length': String(maxExternalBytes+1) } },
     { status: 206, headers: { 'content-range': 'bytes 0-23/' + (maxExternalBytes+1) } },
     { status: 206, headers: { 'content-range': 'bytes 1-24/25' } },
