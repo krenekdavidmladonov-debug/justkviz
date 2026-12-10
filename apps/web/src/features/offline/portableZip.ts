@@ -1,0 +1,152 @@
+import type { PortableBackup, PortableMedia } from '@filmovy-kviz/quiz-domain';
+import { getFirebaseAuth } from '../../services/firebase/auth';
+import { quizMediaEndpoint } from '../../services/firebase/mediaEndpoint';
+import template from './portable-player.html?raw';
+
+const encoder = new TextEncoder();
+const extensions: Record<string, string> = {
+  'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif',
+  'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/ogg': 'ogg', 'audio/mp4': 'm4a', 'audio/webm': 'webm',
+  'video/mp4': 'mp4', 'video/webm': 'webm', 'video/ogg': 'ogv',
+};
+const crcTable = Uint32Array.from({ length: 256 }, (_, i) => {
+  for (let n = 0; n < 8; n++) i = (i >>> 1) ^ ((i & 1) ? 0xedb88320 : 0);
+  return i;
+});
+type Bytes = Uint8Array<ArrayBuffer>;
+function header(size: number, fields: number[], name = '') {
+  const encoded = encoder.encode(name), bytes = new Uint8Array(size + encoded.length);
+  const view = new DataView(bytes.buffer);
+  for (let n = 0; n < fields.length; n += 2) view.setUint32(fields[n]!, fields[n + 1]!, true);
+  bytes.set(encoded, size);
+  return bytes;
+}
+
+// STORE with data descriptors. Only central directory entries and one HTTP part are live.
+// Chrome's Response.blob() fallback consumes the stream in the browser's Blob store.
+export async function writeZip(stream: WritableStream<Bytes>, backup: PortableBackup, actorId: string, signal: AbortSignal,
+  progress: (bytes: number) => void) {
+  const out = stream.getWriter(), directory: Bytes[] = [], paths: string[] = [];
+  let position = 0, reported = 0;
+  const report = (value: number) => {
+    if (value > reported) { reported = value; progress(value); }
+  };
+  const write = async (bytes: Bytes) => {
+    signal.throwIfAborted();
+    await out.write(bytes);
+    position += bytes.length;
+    report(position);
+  };
+  async function entry(name: string, content: Blob) {
+    const offset = position;
+    await write(header(30, [0,0x04034b50,4,20,6,0x808,12,33,26,name.length], name));
+    let crc = -1;
+    const reader = content.stream().getReader();
+    try {
+      for (;;) {
+        const part = await reader.read();
+        if (part.done) break;
+        for (const byte of part.value) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 255]!;
+        await write(part.value);
+      }
+    } finally { reader.releaseLock(); }
+    crc ^= -1;
+    await write(header(16, [0,0x08074b50,4,crc,8,content.size,12,content.size]));
+    directory.push(header(46, [0,0x02014b50,4,20,6,20,8,0x808,14,33,16,crc,20,content.size,24,content.size,28,name.length,42,offset], name));
+  }
+  try {
+    await entry('media/', new Blob());
+    for (const medium of backup.media) {
+      if (medium.missing) continue;
+      let file;
+      try {
+        file = await downloadMedium(backup, medium, actorId, signal, bytes => report(position + bytes));
+      } catch {
+        signal.throwIfAborted();
+        if (getFirebaseAuth().currentUser?.uid !== actorId) throw new Error('Přihlášený uživatel se změnil.');
+        medium.missing = 'soubor není dostupný nebo má nepodporovaný formát';
+        continue;
+      }
+      // Reserve space for the HTML and directory even at the ZIP32 boundary.
+      if (position + file.blob.size > 0xfc000000) { medium.missing = 'překročen limit velikosti ZIP'; continue; }
+      const name = 'media/' + medium.index + '.' + file.extension;
+      paths[medium.index] = name;
+      medium.size = file.blob.size;
+      await entry(name, file.blob);
+    }
+    if (getFirebaseAuth().currentUser?.uid !== actorId) throw new Error('Přihlášený uživatel se změnil.');
+    const data = JSON.stringify({ ...backup, paths }).replaceAll('<', '\\u003c');
+    await entry('JustKviz-offline.html', new Blob([template.replace('<!--DATA-->', () => data)]));
+    await entry('NAVOD.txt', new Blob(['\ufeff', [
+      'JustKvíz — ' + backup.title, 'Záloha obsahuje stav k ' + new Date(backup.issuedAt).toLocaleString('cs-CZ'),
+      'Záloha obsahuje správné odpovědi. Uchovávejte ji v soukromí.',
+      '1. Rozbalte celý ZIP do jedné složky. Zachovejte podsložku media.',
+      '2. Dvojklikem otevřete JustKviz-offline.html v Chromu nebo Edge.',
+      '3. Otevřete projektor, přesuňte okno na druhou obrazovku a stiskněte F11. Povolte vyskakovací okna.',
+      '4. Pokud médium nehraje, vyberte složku zálohy, zkontrolujte hlasitost a ovladače přehrávání.',
+      '5. Body se ukládají v tomto profilu a na stejném místě. Po každém kole zvolte Uložit výsledky.',
+      '6. Po připojení nahrajte poslední JSON v detailu akce, zkontrolujte rozdíly a potvrďte dokončení.',
+      ...(backup.scores.length > 200 ? ['Více než 200 výsledků týmů v kolech nelze automaticky importovat.'] : []),
+      '', ...warnings(backup),
+    ].join('\r\n')]));
+    const offset = position;
+    for (const item of directory) await write(item);
+    await write(header(22, [0,0x06054b50,8,directory.length,10,directory.length,12,position-offset,16,offset]));
+    signal.throwIfAborted();
+    await out.close();
+    return position;
+  } catch (error) {
+    await out.abort().catch(() => undefined);
+    throw error;
+  }
+}
+
+export function warnings(backup: PortableBackup) {
+  return backup.media.flatMap(m => m.missing ? m.positions.map(p =>
+    (p ? 'Snímek ' + p : 'Vyhlášení') + ': médium chybí (' + m.missing + ')') : []);
+}
+
+async function downloadMedium(backup: PortableBackup, medium: PortableMedia, actorId: string, signal: AbortSignal, report: (bytes: number) => void) {
+  const url = quizMediaEndpoint(), user = getFirebaseAuth().currentUser;
+  if (!user || user.uid !== actorId) throw new Error();
+  url.search = new URLSearchParams({ portable: backup.exportId, eventId: backup.eventId, index: String(medium.index) }).toString();
+  let offset = 0, total = 0, etag = '', extension = '';
+  const stream = new ReadableStream<Bytes>({
+    async pull(controller) {
+      url.searchParams.set('offset', String(offset));
+      const response = await fetch(url, { headers: { Authorization: 'Bearer ' + await user.getIdToken() },
+        cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(65000)]) });
+      const type = response.headers.get('Content-Type')?.split(';')[0] ?? '';
+      const length = Number(response.headers.get('X-Total-Bytes')), tag = response.headers.get('ETag');
+      if (!response.ok || !type.startsWith(medium.kind + '/') || !extensions[type] || !tag || !Number.isSafeInteger(length)
+        || length <= 0 || length > 300 * 1024 * 1024 || (offset && (etag !== tag || total !== length || extension !== extensions[type]))) throw new Error();
+      total = length; etag = tag; extension = extensions[type];
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.length !== Math.min(8 * 1024 * 1024, total - offset)) throw new Error();
+      offset += bytes.length;
+      controller.enqueue(bytes);
+      report(offset);
+      if (offset === total) controller.close();
+    },
+  });
+  // Finish validating a single file before committing its local ZIP header.
+  const blob = await new Response(stream).blob();
+  return { blob, extension };
+}
+
+export async function saveZip(backup: PortableBackup, actorId: string, signal: AbortSignal, progress: (bytes: number) => void) {
+  const title = backup.title.normalize('NFD').replace(/\p{M}/gu, '').replace(/[^\w-]+/gu, '-').slice(0, 90);
+  const date = new Date(backup.startsAt).toLocaleDateString('sv-SE', { timeZone: 'Europe/Prague' });
+  const suggestedName = 'JustKviz-' + (title || 'akce') + '-' + date + '.zip';
+  const picker = (window as Window & { showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle> }).showSaveFilePicker;
+  if (picker) {
+    const handle = await picker.call(window, { suggestedName });
+    return writeZip(await handle.createWritable(), backup, actorId, signal, progress);
+  }
+  const pipe = new TransformStream<Bytes, Bytes>();
+  const [size, blob] = await Promise.all([writeZip(pipe.writable, backup, actorId, signal, progress), new Response(pipe.readable).blob()]);
+  const link = document.createElement('a');
+  link.download = suggestedName; link.href = URL.createObjectURL(blob);
+  link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  return size;
+}

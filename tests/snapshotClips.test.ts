@@ -1,3 +1,5 @@
+import { answerClipSource, portableSlides } from '../functions/src/offline/portable';
+import type { OfflineSource } from '../functions/src/offline/source';
 import { createHash } from 'node:crypto';
 import { describe, expect, test } from 'vitest';
 import { resolveSnapshotClip, snapshotClipFingerprint, snapshotClipSource, type SnapshotClipAssetCandidate } from '../functions/src/media/snapshot-clips';
@@ -153,4 +155,19 @@ test('validates all candidates before deterministic asset ID selection and never
   expect(resolveSnapshotClip('quiz', raw, [second, first]).mediaSource).toBe('quiz-asset:quiz/' + expected.id);
   const invalid = candidate(raw, 'a'.repeat(64)); change('job.status', 'failed')(invalid);
   expect(resolveSnapshotClip('quiz', raw, [invalid, expected]).mediaSource).toBe('quiz-asset:quiz/' + expected.id);
+});
+
+test('portable answer clip uses only its exact conversion and stays out of unrevealed media', () => {
+  const raw = { ...slide(), mediaSource: '', kind: 'free', answerYoutubeClip: { videoId: 'abcdefghijk', startSeconds: 10, endSeconds: 23 } };
+  const converted = candidate(answerClipSource(raw));
+  const source = { quizId: 'quiz', slides: [{ ...raw, position: 3, media: [] }], event: {}, snapshot: {},
+    rawRecords: [{ level: 'slide', position: 3, data: raw }] } as unknown as OfflineSource;
+  const result = portableSlides(source, [converted]);
+  const index = result.sources.findIndex(item => item.reference === 'quiz-asset:quiz/' + converted.id);
+  expect(index).toBeGreaterThanOrEqual(0);
+  expect(result.slides[0]?.revealed).toContain(index);
+  expect(result.slides[0]?.prompt).not.toContain(index);
+  expect(result.slides[0]?.background).not.toContain(index);
+  raw.answerYoutubeClip.endSeconds++;
+  expect(portableSlides(source, [converted]).sources.some(entry => entry.reference.includes(converted.id))).toBe(false);
 });

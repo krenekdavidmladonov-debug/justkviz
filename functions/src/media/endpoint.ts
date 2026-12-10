@@ -9,6 +9,7 @@ import { freshIdentity, type AuthIdentity } from '../access/authorization.js';
 import { authorizePrivateMedia, authorizeEventShowMedia } from '../access/media.js';
 import { driveRuntimeSecrets } from '../drive/runtime.js';
 import { readDriveAsset, verifyDriveAsset } from '../drive/media-read.js';
+import { readPortableMedia } from './portable-read.js';
 import { requireOfflineMedia } from '../offline/activation.js';
 import { authorizeOfflineMedia, type OfflineMediaRead } from './offline-read.js';
 
@@ -18,6 +19,18 @@ export const readQuizMedia = onRequest({ region: 'europe-west1', cors: true, max
   const started = performance.now();
   response.set('Cache-Control', 'no-store').set('X-Content-Type-Options', 'nosniff').set('Access-Control-Expose-Headers', 'ETag, Server-Timing');
   if (request.method !== 'GET') { response.status(405).end(); return; }
+  if (request.query.portable !== undefined) {
+    try {
+      const bearer = request.get('authorization');
+      if (!bearer?.startsWith('Bearer ')) { response.status(403).end(); return; }
+      const token = await getAuth().verifyIdToken(bearer.slice(7), true);
+      const eventId = mediaId(request.query.eventId);
+      const chunk = await readPortableMedia({ uid: token.uid, token }, request.query, requireOfflineMedia(eventId, request.get('origin')));
+      response.set('Access-Control-Expose-Headers', 'X-Total-Bytes, ETag').set('X-Total-Bytes', String(chunk.total))
+        .set('ETag', chunk.etag).set('Content-Type', chunk.contentType).send(chunk.bytes);
+    } catch { response.status(404).end(); }
+    return;
+  }
   const reference = request.query.reference, parsed = parseQuizAsset(reference), offlineExportId = request.query.offlineExportId;
   const allowedQuery = offlineExportId === undefined ? ['reference', 'sessionId', 'snapshotId', 'eventId', 'cacheScope', 'pin'] : ['reference', 'eventId', 'offlineExportId'];
   if (!parsed || typeof reference !== 'string' || Object.keys(request.query).some(key => !allowedQuery.includes(key))

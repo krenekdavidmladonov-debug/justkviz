@@ -1,3 +1,4 @@
+import { externalPart, maxExternalBytes, partBytes } from '../functions/src/media/external';
 import { EventEmitter } from 'node:events';
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import type { RequestOptions, request as httpsRequest } from 'node:https';
@@ -177,4 +178,55 @@ test('global deadline bounds DNS and stalled response bodies and masks provider 
   expect(stalledBody.responses[0]?.destroyed).toBe(true);
   const failed = fixture(); failed.resolve.mockRejectedValueOnce(new Error('RAW DNS ERROR SECRET'));
   await expect(fetchPrivateImage('https://images.example.com/a.png', failed.transport)).rejects.toThrow('IMAGE_UNAVAILABLE');
+});
+
+test('portable media validates every redirect, pins DNS, refuses private networks and HTTP', async () => {
+  const url = 'https://media.example.org/clip';
+  const redirect = { status: 302, headers: { location: 'https://next.example.org/a' } };
+  for (const ip of ['127.0.0.1', '192.168.10.2', '10.0.0.7', '169.254.169.254', '168.63.129.16', '::1', '::ffff:127.0.0.1']) {
+    const { resolve, send, transport } = fixture([redirect]);
+    resolve.mockResolvedValueOnce(['8.8.8.8']).mockResolvedValueOnce(['8.8.8.8', ip]);
+    await expect(externalPart(url, 'image', 0, transport)).rejects.toThrow();
+    expect(send).toHaveBeenCalledTimes(1);
+  }
+  const direct = fixture();
+  for (const source of ['http://media.example.org/a', 'https://169.254.169.254/a', 'https://[::1]/a', 'https://metadata.google.internal/']) {
+    await expect(externalPart(source, 'image', 0, direct.transport)).rejects.toThrow();
+  }
+  expect(direct.send).not.toHaveBeenCalled();
+  await expect(externalPart(url, 'image', 0, fixture(Array(4).fill(redirect) as Plan[]).transport)).rejects.toThrow();
+  const good = fixture([redirect, redirect, redirect, {}]);
+  expect((await externalPart(url, 'image', 0, good.transport)).bytes).toEqual(png);
+  const callback = vi.fn();
+  good.send.mock.calls[3]![1].lookup!('next.example.org', { family: 4 }, callback);
+  expect(callback).toHaveBeenCalledWith(null, '93.184.216.34', 4);
+});
+
+test('portable media rejects MIME spoofing, SVG, unbounded bodies, broken ranges and slow responses', async () => {
+  const url = 'https://cdn.example.org/a';
+  const cases: Plan[] = [
+    { headers: { 'content-type': 'text/html' } }, { headers: { 'content-type': 'image/svg+xml' } },
+    { chunks: [Buffer.from('<html>')] }, { headers: { 'content-length': String(maxExternalBytes+1) } },
+    { status: 206, headers: { 'content-range': 'bytes 0-23/' + (maxExternalBytes+1) } },
+    { status: 206, headers: { 'content-range': 'bytes 1-24/25' } },
+    { status: 206, headers: { 'content-range': 'bytes 0-8388607/8388608' }, chunks: [png, Buffer.alloc(partBytes)] }, { close: true }, { stall: true },
+  ];
+  for (const plan of cases) await expect(externalPart(url, 'image', 0, { ...fixture([plan]).transport, timeoutMillis: 30 })).rejects.toThrow();
+  const part = await externalPart(url, 'image', 0, fixture([{ status: 206, headers: { 'content-range': 'bytes 0-23/24' } }]).transport);
+  expect(part.total).toBe(24);
+});
+
+test('portable public Drive links and larger servers ignoring byte ranges keep only the requested segment', async () => {
+  const url = 'https://drive.google.com/file/d/synthetic_file/view?resourcekey=test';
+  const body = [png, Buffer.alloc(partBytes - png.length), Buffer.from('tail')];
+  for (const headers of [{}, { 'content-length': String(partBytes + 4) }]) {
+    const { transport, send } = fixture([{ headers, chunks: body }, { headers, chunks: body }]);
+    const first = await externalPart(url, 'image', 0, transport);
+    const second = await externalPart(url, 'image', partBytes, transport);
+    expect(send.mock.calls[0]![0].href).toBe('https://drive.google.com/uc?export=download&id=synthetic_file&resourcekey=test');
+    expect(first.bytes.length).toBe(partBytes);
+    expect(first.total).toBe(partBytes + 4);
+    expect(second.bytes.toString()).toBe('tail');
+    expect(second.etag).toBe(first.etag);
+  }
 });

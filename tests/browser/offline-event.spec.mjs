@@ -6,6 +6,7 @@ import { cp, mkdir, readFile, writeFile, access } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium, expect, test } from '@playwright/test';
 import { requireFullEmulatorEnvironment } from '../../tools/local-emulator-environment.mjs';
+import { verifyPortableBackup } from './offline-portable.mjs';
 import { createOfflineMedia, verifyOfflineNativeMedia } from './offline-media-fixture.mjs';
 import { detachOfflineFixture, offlineEventFixture, verifyServerOfflineGrant } from './offline-event-fixture.mjs';
 import { inspectOfflineArchive } from './offline-archive-fixture.mjs';
@@ -186,19 +187,21 @@ async function preparePhase() {
     const assets = await createOfflineMedia(browser.page, path.join(directory, 'generated-media'));
     const native = [];
     for (const asset of assets) native.push({ contentType: asset.contentType, ...await verifyOfflineNativeMedia(browser.page, asset) });
+    await verifyPortableBackup({ assets, directory, signInOnline, origin });
     fixture = await offlineEventFixture({ assets, lockInBrowser: true });
     let page = browser.page;
     await signInOnline(page, fixture.identity);
     await page.goto(`/admin/events/${fixture.eventId}`);
     const assignment = page.getByTestId('event-quiz-assignment');
-    const prepareLink = page.getByRole('link', { name: 'Připravit offline kvíz', exact: true });
+    const prepareLink = button(page, 'Stáhnout offline zálohu');
     await expect(assignment.getByRole('heading', { name: 'Vybrat kvíz', exact: true })).toBeVisible();
     await expect(prepareLink).toHaveCount(0);
     await assignment.getByRole('combobox', { name: 'Kvíz', exact: true }).selectOption(fixture.quizId);
     await assignment.getByRole('button', { name: 'Připravit ke hraní', exact: true }).click();
     await expect(assignment.getByRole('heading', { name: 'Kvíz připraven', exact: true })).toBeVisible();
     await fixture.confirmBrowserLock();
-    await prepareLink.click();
+    await expect(prepareLink).toBeVisible();
+    await page.goto(`/offline.html#/prepare?eventId=${fixture.eventId}`);
     await expect(page).toHaveURL(`/offline.html#/prepare?eventId=${fixture.eventId}`);
     await expect(button(page, 'Pokračovat k balíčku')).toBeVisible();
     // Bootstrap native installation separately, then test the wizard's real download/readback path.
@@ -240,7 +243,7 @@ async function preparePhase() {
     let target = browser.page;
     await signInOnline(target, fixture.identity);
     await target.goto(`/admin/events/${fixture.eventId}`);
-    await target.getByRole('link', { name: 'Připravit offline kvíz', exact: true }).click();
+    await target.goto(`/offline.html#/prepare?eventId=${fixture.eventId}`);
     await target.getByRole('link', { name: 'Už mám soubor z jiného počítače', exact: true }).click();
     await expect(target.getByRole('heading', { name: 'Připravit cílový notebook', exact: true })).toBeVisible();
     const transferUrl = target.url();
@@ -293,7 +296,7 @@ async function preparePhase() {
       packageSha256: inspected.fileSha256, recordCount: inspected.recordCount, producerHead, distinctFreshNotebookProfile: true,
       notebookInstallerRequests: installerRequests, notebookInstallerObserver: 'CDP Network on native launched target',
       notebookPinnedTrustMatchesServer: true, notebookHasNoPrivateSessionBeforeTransfer: true,
-      eventLockedInAdminAndOfflinePreparationOpenedFromEventDetail: true, wizardReadBackDiskDownload: true,
+      eventLockedInAdminAndPortableButtonVisible: true, legacyWizardOpenedDirectly: true, wizardReadBackDiskDownload: true,
       nativeConsentMethod: 'Real PWA.install + PWA.launch + native storage.persist; no permission overrides or preference edits', producerColdStorage,
       producerObservations, notebookObservations: browser.observations };
     await writeFile(path.join(directory, 'prepare-proof.json'), JSON.stringify(proof, null, 2), { flag: 'wx' });

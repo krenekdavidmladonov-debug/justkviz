@@ -264,7 +264,8 @@ function EventDetail({ eventId }: { eventId: string | undefined }) {
         <LocalEventMediaPanel key={`${event.id}:${locked.snapshotId}:${event.startsAt.getTime()}:${currentUser.uid}:${membership?.version}`}
           eventId={event.id} snapshotId={locked.snapshotId} quizRevision={locked.quizRevision} actorId={currentUser.uid} />}
 
-      {locked && currentUser && eventOperational(event) && <OfflinePreparationLink eventId={event.id} can={can} />}
+      {locked && currentUser && eventOperational(event) && <OfflinePreparationLink key={`${event.id}:${locked.snapshotId}:${currentUser.uid}:${membership?.version}`}
+        eventId={event.id} snapshotId={locked.snapshotId} actorId={currentUser.uid} can={can} />}
 
       {!hidden && can('event.read') && event.lifecycleStatus === 'completed' && <section className="event-section">
         <div className="event-section-heading"><div><p className="eyebrow">Dokončená akce</p><h2>Konečné výsledky</h2></div></div>

@@ -86,6 +86,8 @@ permissions and current session authority are never cached there.
 
 ## Frontend modules
 
+The event detail also offers a portable ZIP through the existing prepareOfflineEvent and readQuizMedia endpoints. The browser streams uncompressed ZIP entries with CRC32 to a chosen file, with a browser-managed Blob fallback. A single verified media file is staged at a time so failed downloads never leave partial entries. Inline HTML runs from file URLs with local media, a separate projection window and local score storage. previewOfflineSync and commitOfflineSync validate and apply a confirmed result sheet. Projection can continue during preparation. It must be stopped before import.
+
 An explicitly entered offline event runtime is separate from the online Firebase-authoritative routes. It uses one scoped, time-bounded signed snapshot export, encrypted local persistence and an independently saved file. A pinned local projector receives only the current public allowlist. Reconnection uses a fresh authorized, baseline-checked atomic journal import rather than Firestore persistence. The candidate protocol and acceptance status are in [OFFLINE_MODE.md](archive/OFFLINE_MODE.md).
 
 The demo-only local image backup adds an alternate byte source for bounded owned PNG/JPEG/WebP assets in one locked snapshot. Firebase still authorizes every displayed slide and the projector obtains its own exact media authority. A pinned popup relay transfers one selected image at a time, with fresh operator authorization and short renewable leases. Answer exports require the existing additional answer permissions and public delivery requires an actual revealed answer. See [LOCAL_IMAGE_BACKUP.md](archive/LOCAL_IMAGE_BACKUP.md).
