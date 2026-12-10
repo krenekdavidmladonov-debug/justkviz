@@ -4,6 +4,9 @@ import { createTokenVault } from '../functions/src/email/token-vault';
 import { withDriveAccess, driveRuntimeSecrets, type DriveRuntimeDependencies } from '../functions/src/drive/runtime';
 import { DriveProviderError } from '../functions/src/drive/provider';
 import * as mediaRead from '../functions/src/drive/media-read';
+import * as external from '../functions/src/media/external';
+import * as activation from '../functions/src/offline/activation';
+import { offlinePermissions } from '../functions/src/offline/source';
 import { readQuizMedia } from '../functions/src/media/endpoint';
 import { driveImageBytes } from '../functions/src/drive/image-byte-cache';
 
@@ -21,8 +24,8 @@ interface State {
 const state = vi.hoisted((): State => ({ records: {}, writes: [],
   user: { uid: 'owner', disabled: false, emailVerified: true, tokensValidAfterTime: '' },
   privateAllowed: true, privateChecks: 0, storageReads: 0, batches: [], latencyMillis: 0 }));
-type Ref = { path: string; get: () => Promise<{ data: () => Record<string, unknown> | undefined }> };
-function document(path: string): Ref { return { path, get: async () => {
+type Ref = { path: string; collection: (name: string) => { doc: (id: string) => Ref }; get: () => Promise<{ data: () => Record<string, unknown> | undefined }> };
+function document(path: string): Ref { return { path, collection: name => ({ doc: id => document(path + '/' + name + '/' + id) }), get: async () => {
   if (state.latencyMillis) await new Promise(resolve => setTimeout(resolve, state.latencyMillis));
   return { data: () => state.records[path] };
 } }; }
@@ -328,6 +331,66 @@ async function gateway(query: Record<string, unknown>, headers: Record<string, s
   await readQuizMedia(request as unknown as Parameters<typeof readQuizMedia>[0], response as unknown as Parameters<typeof readQuizMedia>[1]);
   return { code, body, headers: sent };
 }
+
+const portableQuery = { portable: 'export', eventId: 'event', index: '0', offset: '0' };
+const portableHeaders = { authorization: 'Bearer synthetic-id-token' };
+function prepareExternal() {
+  vi.spyOn(activation, 'requireOfflineMedia').mockReturnValue(activation.offlineDemoProject);
+  Object.assign(state.records['memberships/owner']!, { permissions: offlinePermissions, events: { mode: 'all' } });
+  const quizAssignment = { snapshotId: 'snapshot', quizId: 'quiz-1', quizRevision: 1 };
+  state.records['events/event'] = { lifecycleStatus: 'ready', quizAssignment };
+  state.records['quizSnapshots/snapshot'] = { ...quizAssignment, status: 'ready', eventId: 'event' };
+  state.records['events/event/offlineExports/export'] = {
+    actorId: 'owner', membershipVersion: 4, schemaVersion: 2, status: 'prepared', exportId: 'export', snapshotId: 'snapshot',
+    manifestSeed: { environment: activation.offlineDemoProject, event: { id: 'event' } },
+    sources: { 0: { reference: 'https://media.example.org/private', kind: 'image' } },
+  };
+  return vi.spyOn(external, 'externalPart');
+}
+
+test('portable gateway exposes only the normalized retry hint after rechecking access', async () => {
+  const read = prepareExternal();
+  for (const [status, raw, hint] of [[429, '600', 'stop'], [503, '4', '4'], [429, 'private-detail', 'default']] as const) {
+    read.mockRejectedValueOnce(new external.ExternalMediaLimited(status, raw));
+    const result = await gateway(portableQuery, portableHeaders);
+    expect(result.code).toBe(status);
+    expect(result.body).toBeUndefined();
+    expect(result.headers).toMatchObject({ 'Access-Control-Expose-Headers': 'X-JustKviz-Source-Retry',
+      'X-JustKviz-Source-Retry': hint, 'Cache-Control': 'no-store' });
+    expect(JSON.stringify(result)).not.toContain('private');
+  }
+  read.mockImplementationOnce(() => {
+    state.records['memberships/owner']!.status = 'disabled';
+    return Promise.reject(new external.ExternalMediaLimited(429, '2'));
+  });
+  const revoked = await gateway(portableQuery, portableHeaders);
+  expect(revoked.code).toBe(404);
+  expect(revoked.headers['X-JustKviz-Source-Retry']).toBeUndefined();
+  expect(read).toHaveBeenCalledTimes(4);
+});
+
+test('portable gateway bounds stalled authorization before the function timeout', async () => {
+  vi.useFakeTimers();
+  const read = prepareExternal();
+  let resume!: () => void;
+  state.authWait = new Promise(resolve => { resume = resolve; });
+  const pending = gateway(portableQuery, portableHeaders);
+  await vi.advanceTimersByTimeAsync(55_000);
+  expect((await pending).code).toBe(404);
+  resume();
+  await vi.runAllTimersAsync();
+  expect(read).not.toHaveBeenCalled();
+});
+
+test('slow authorization leaves only the remaining gateway budget for the source', async () => {
+  vi.useFakeTimers();
+  const read = prepareExternal().mockRejectedValue(new external.ExternalMediaLimited(503));
+  state.authWait = new Promise(resolve => setTimeout(resolve, 50_000));
+  const pending = gateway(portableQuery, portableHeaders);
+  await vi.advanceTimersByTimeAsync(50_000);
+  expect((await pending).code).toBe(503);
+  expect(read).toHaveBeenCalledWith('https://media.example.org/private', 'image', 0, { timeoutMillis: 4000 });
+});
 
 test('conditional reuse verifies Drive and current publication without downloading bytes again', async () => {
   const read = vi.spyOn(mediaRead, 'readDriveAsset').mockResolvedValue(bytes);

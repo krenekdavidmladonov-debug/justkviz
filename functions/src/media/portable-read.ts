@@ -5,18 +5,20 @@ import { assertEventOperational } from '../events/guards.js';
 import { readPortableDrivePart } from '../drive/media-read.js';
 import { offlineId, offlineInput, offlinePermissions, offlineRecord, offlineUnavailable } from '../offline/source.js';
 import { portableAssetDelivery, portablePin } from '../offline/portable.js';
-import { externalPart, maxExternalBytes, partBytes, validSignature, type MediaPart } from './external.js';
+import { ExternalMediaLimited, externalPart, maxExternalBytes, partBytes, validSignature, type MediaPart } from './external.js';
 import { assetPath } from './model.js';
 import { mediaBucket } from './storage.js';
 
 export async function readPortableMedia(auth: AuthIdentity, query: unknown, environment: string,
-  io = { drive: readPortableDrivePart, external: externalPart }): Promise<MediaPart> {
+  { drive: readDrive = readPortableDrivePart, external = externalPart, deadline = Infinity }:
+    { drive?: typeof readPortableDrivePart; external?: typeof externalPart; deadline?: number } = {}): Promise<MediaPart> {
   const input = offlineInput(query, ['portable', 'eventId', 'index', 'offset', 'integrity']);
   const eventId = offlineId(input.eventId), exportId = offlineId(input.portable);
   const index = Number(offlineId(input.index)), offset = Number(offlineId(input.offset));
   if (!Number.isSafeInteger(index) || index < 0 || !Number.isSafeInteger(offset) || offset < 0 || offset >= maxExternalBytes || offset % partBytes) throw offlineUnavailable();
   const db = getFirestore(), eventRef = db.doc('events/' + eventId);
   async function check() {
+    if (Date.now() >= deadline) throw offlineUnavailable();
     await freshIdentity(auth);
     return db.runTransaction(async tx => {
       const member = await authorize(auth, offlinePermissions, { kind: 'event', id: eventId }, tx);
@@ -46,18 +48,28 @@ export async function readPortableMedia(auth: AuthIdentity, query: unknown, envi
     });
   }
   const { asset, parsed, drive, reference, kind } = await check();
+  // Do not start a late download after the gateway has already returned.
+  const remaining = deadline - Date.now() - 1000;
+  if (remaining <= 0) throw offlineUnavailable();
   let part: MediaPart;
   if (asset && parsed) {
     const total = Number(asset.size), end = Math.min(offset + partBytes, total);
     if (end <= offset) throw offlineUnavailable();
     const bytes = drive
-      ? await io.drive(asset, parsed.quizId, offset)
+      ? await readDrive(asset, parsed.quizId, offset)
       : (await mediaBucket().file(assetPath(parsed.quizId, parsed.assetId), { generation: String(asset.generation) })
         .download({ start: offset, end: end - 1, decompress: false }))[0];
     const contentType = String(asset.contentType);
     if (bytes.length !== end - offset || (!offset && !validSignature(bytes, contentType))) throw offlineUnavailable();
     part = { bytes, contentType, total, etag: portablePin(asset) };
-  } else part = await io.external(reference, kind, offset);
+  } else {
+    try { part = await external(reference, kind, offset, { timeoutMillis: remaining }); }
+    catch (error) {
+      // A revoked export must not disclose even the external source's status.
+      if (error instanceof ExternalMediaLimited) await check();
+      throw error;
+    }
+  }
   await check();
   return part;
 }
