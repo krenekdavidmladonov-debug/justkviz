@@ -1,3 +1,4 @@
+import { EventNightButtons } from './EventNightButtons';
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { httpsCallable } from 'firebase/functions';
 import { doc, runTransaction } from 'firebase/firestore';
@@ -215,18 +216,11 @@ export function EventNightControls({ session, slides, navigation }: Props) {
   });
 
   return <section className="event-night-controls" aria-label="Výsledky akce">
-    <button type="button" className={session.interimResults ? 'primary-button' : 'secondary-button'} disabled={busy || session.status !== 'active' || final?.visible === true}
-      aria-pressed={Boolean(session.interimResults)} onClick={() => session.interimResults ? void interim('hide') : void loadInterimPreview()}>
-      {session.interimResults ? 'Zavřít průběžné výsledky' : 'Průběžné výsledky'}
-    </button>
-    <button type="button" className="secondary-button" disabled={busy || final?.visible === true || Boolean(session.interimResults)} onClick={() => setDemoOpen(true)}>Náhled závěrečné show</button>
-    {final?.visible && <div className="event-finale-status"><strong>{final.mode === 'table' ? 'Konečné pořadí' : 'Finální vyhlášení'}</strong>
-      {(final.mode !== 'table' || final.pageCount > 1) && <button type="button" className="primary-button" disabled={busy || session.status !== 'active'} onClick={() => {
-        const step = nextFinaleStep(final);
+    <EventNightButtons session={session} busy={busy} onInterim={() => session.interimResults ? void interim('hide') : void loadInterimPreview()}
+      onDemo={() => setDemoOpen(true)} onStep={() => {
+        const step = final && nextFinaleStep(final);
         if (step) void finalCommand(step.action, step.page);
-      }}>{final.mode === 'table' || final.page + 1 < final.pageCount ? 'Další strana výsledků' : final.revealedCount >= final.totalGroups ? 'Zobrazit konečné pořadí' : 'Odhalit další místo'}</button>}
-      {final.mode === 'table' && <span>Další → závěr kvízu</span>}
-    </div>}
+      }} />
     {winnerVersion && final?.visible && final.versionId === winnerVersion && session.status === 'active' && <WinnerMusic key={winnerVersion} />}
     {error && <p role="alert">{error}</p>}
     {interimPreview && <InterimResultsPreview rows={interimPreview.results.rows} missing={interimPreview.results.missing}

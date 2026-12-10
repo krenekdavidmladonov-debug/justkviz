@@ -119,7 +119,10 @@ function ResolvedAssetImage({
       if (diagnostic.current) reportDiagnostic(quizMediaReadFailure(error));
       measure?.('image-error');
     };
-    if (owned && offline) void offline.resolve(source,abort.signal).then(blob=>acceptBlob(blob,'local')).catch(rejectBlob);
+    if (owned && offline?.localFile) {
+      window.clearTimeout(timeout);
+      setLoaded({ source, sessionId, snapshotId, url: offline.localFile(source).url, mediaSource: 'local' });
+    } else if (owned && offline) void offline.resolve(source,abort.signal).then(blob=>acceptBlob(blob,'local')).catch(rejectBlob);
     else if (owned && imageState && mediaRole) watchProjectorImage({
       state: imageState, reference: source, role: mediaRole, signal: abort.signal,
       onImage: acceptBlob, onFailure: rejectBlob,
@@ -169,14 +172,14 @@ function ResolvedAssetImage({
     onError={() => {
       if (owned && (!request.current || request.current.signal.aborted)) return;
       request.current?.abort();
-      if (owned) URL.revokeObjectURL(url);
+      if (owned && !offline?.localFile) URL.revokeObjectURL(url);
       setLoaded(undefined);
       window.clearTimeout(slowTimer.current);
       setFailure(source);
       reportDiagnostic(owned ? 'decode-failed' : navigator.onLine === false ? 'offline' : 'load-failed');
       onTiming?.('image-error');
     }}
-  />{loaded?.mediaSource === 'local' && <span className="local-projector-media-source" role="status"
+  />{!offline?.localFile && loaded?.mediaSource === 'local' && <span className="local-projector-media-source" role="status"
     style={{ position: 'absolute', bottom: '0.5em', left: '0.5em', zIndex: 2, padding: '0.3em 0.5em', background: '#000c', color: '#fff', fontSize: '0.75em' }}
   >Místní zkušební kopie obrázku</span>}</>;
 }

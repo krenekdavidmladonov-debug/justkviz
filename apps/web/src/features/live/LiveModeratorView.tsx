@@ -29,6 +29,9 @@ import { LiveQuestionNavigator } from './LiveQuestionNavigator';
 export type LivePendingAction = 'previous' | 'next' | 'jump' | 'recap' | 'reveal' | 'hide' | 'play' | 'stop' | 'replay' | 'end' | 'show';
 
 interface LiveModeratorViewProps {
+  readonly offlineTools?: ReactNode;
+  readonly offlineScoring?: ReactNode;
+  readonly answerVideoAvailable?: boolean;
   readonly session: LiveControlState;
   readonly publicState?: PublicLiveState | null;
   readonly slides: readonly LiveControlSlide[];
@@ -76,7 +79,7 @@ function pendingLabel(action: LivePendingAction | null, key: LivePendingAction, 
 }
 
 export function LiveModeratorView({
-  session,
+  session, offlineTools, offlineScoring, answerVideoAvailable,
   publicState,
   slides,
   currentSlide,
@@ -117,12 +120,12 @@ export function LiveModeratorView({
   const ended = session.status === 'ended';
   usePrivateMediaReferencesPrefetch(
     currentSlide ? nextPrivateLiveMediaReferences(session.quizId, slides, currentSlide.id) : [],
-    !ended && !session.interimResults && !finalActive,
+    !offlineTools && !ended && !session.interimResults && !finalActive,
     session.sessionId,
   );
   const source = session.interimResults || session.finalReveal?.visible ? undefined : liveMediaSource(presentedSlide);
   const offerAnswerClip = !ended && !session.interimResults && !finalActive && session.answerRevealed
-    && presentedSlide?.isQuestion && presentedSlide.answerYoutubeClip && onPlayAnswerClip;
+    && presentedSlide?.isQuestion && (presentedSlide.answerYoutubeClip || answerVideoAvailable) && onPlayAnswerClip;
   const roundLabel = finalActive ? 'Finále' : currentRoundLabel(currentSlide);
   const questionLabel = currentQuestionLabel(session, currentSlide, presentedSlide, slides);
   const recapTitle = currentSlide?.roundTitle?.trim() || 'Aktuální kolo';
@@ -165,7 +168,7 @@ export function LiveModeratorView({
       data-presentation-mode={session.presentationMode}
     >
       <header className="focused-live-header">
-        <Link className="live-back-link" to={session.eventId ? `/admin/events/${encodeURIComponent(session.eventId)}` : `/admin/quizzes/${encodeURIComponent(session.quizId)}`}>← Zpět na detail</Link>
+        {offlineScoring ?? <Link className="live-back-link" to={session.eventId ? `/admin/events/${encodeURIComponent(session.eventId)}` : `/admin/quizzes/${encodeURIComponent(session.quizId)}`}>← Zpět na detail</Link>}
         <div className="live-title-context">
           <span>{roundLabel}</span>
           <h1>{session.quizTitle}</h1>
@@ -196,7 +199,7 @@ export function LiveModeratorView({
             <div className="moderator-note"><span>Poznámka moderátora</span><p>{presentedSlide.moderatorNote}</p></div>
           )}
           <div className="live-next-step"><span className="panel-label">Následuje</span><strong>{finaleNext ? 'Finální vyhlášení' : nextSlide ? humanSlideLabel(nextSlide) : 'Konec prezentace'}</strong><p>{finaleNext ? 'Automatické odhalení pořadí a vítězů.' : nextSlide?.title || nextSlide?.text || 'Konec kvízu.'}</p></div>
-          {session.eventId && <p><Link className="secondary-link" to={`/admin/events/${session.eventId}/scoring`} target="_blank" rel="noreferrer">Týmy a bodování ↗</Link></p>}
+          {!offlineTools && session.eventId && <p><Link className="secondary-link" to={`/admin/events/${session.eventId}/scoring`} target="_blank" rel="noreferrer">Týmy a bodování ↗</Link></p>}
           </details>
         </section>
 
@@ -281,6 +284,7 @@ export function LiveModeratorView({
 
           {eventControls}
           {diagnostics}
+          {offlineTools}
 
           <details className="live-danger-area">
             <summary>Další možnosti</summary>
@@ -313,6 +317,7 @@ export function LiveModeratorView({
             ) : publicState ? (
               <ShowModeRenderer state={publicState}>
               <SlideRenderer
+                liveEventsEnabled={!offlineTools}
                 compact
                 mediaSessionId={session.sessionId}
                 quizTitle={publicState.quizTitle}

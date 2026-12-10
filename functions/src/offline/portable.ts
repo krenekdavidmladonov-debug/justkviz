@@ -3,6 +3,7 @@ import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { canHideInfoSlide, canonicalOfflineJson, eventScoringEpoch, normalizeShowPreferences, normalizeSlideDesign, offlineEventLimits,
   parseQuizAsset, validOwnedMedia, validPortableDriveMedia, youtubeVideoId, type OfflineMediaKind, type PortableBackup, type PortableMedia } from '@filmovy-kviz/quiz-domain';
+import { publicResultTemplate, displayAnswer } from '../live/publication.js';
 import { freshIdentity, type AuthIdentity } from '../access/authorization.js';
 import { portableDriveHash } from '../drive/media-read.js';
 import { maxExternalBytes, partBytes } from '../media/external.js';
@@ -79,33 +80,49 @@ export function portableSlides(source: OfflineSource, clips: Awaited<ReturnType<
         secret ? revealed : m.role === 'background' ? background : prompt, secret);
     }
     const answer = answerClipSource(original);
-    if (answer) add(resolveSnapshotClip(source.quizId, answer, clips, 'portable').mediaSource, 'video', s.position, revealed, true);
-    const backdrop = bySource.get(s.design?.backgroundImage || s.backgroundImage);
+    const answerVideo = answer && resolveSnapshotClip(source.quizId, answer, clips, 'portable').mediaSource;
+    if (answerVideo) add(answerVideo, 'video', s.position, revealed, true);
+    const legacyImage = (role: string) => s.media.find(m => m.role === role && m.kind === 'image')?.source;
+    const questionImage = bySource.get(s.questionImage || legacyImage('prompt') || '');
+    const answerImage = bySource.get(s.answerImage || legacyImage('answer') || '');
+    const presentation = offlineRecord(original.presentation);
+    const backdrop = bySource.get(s.design?.backgroundImage || s.backgroundImage || legacyImage('background') || '');
     const answerBackdrop = bySource.get(s.answerDesign?.backgroundImage ?? '');
     const logo = bySource.get(s.design?.logoImage ?? ''), answerLogo = bySource.get(s.answerDesign?.logoImage ?? '');
-    return { design: displayDesign(s.design), answerDesign: displayDesign(s.answerDesign),
+    return { kind: s.kind, presentation: {
+        ...(typeof presentation.backgroundOverlay === 'number' ? { backgroundOverlay: presentation.backgroundOverlay } : {}),
+        ...(typeof presentation.answerOverlay === 'number' ? { answerOverlay: presentation.answerOverlay } : {}),
+        ...(typeof presentation.sourceQuestionNumber === 'string' ? { sourceQuestionNumber: presentation.sourceQuestionNumber } : {}),
+      },
+      ...(s.imageLayout ? { imageLayout: s.imageLayout } : {}),
+      ...(s.questionCount ? { questionCount: s.questionCount } : {}),
+      ...(s.backgroundOverlay == null ? {} : { backgroundOverlay: s.backgroundOverlay }),
+      ...(questionImage === undefined ? {} : { questionImage }), ...(answerImage === undefined ? {} : { answerImage }),
+      ...(typeof answerVideo === 'string' ? { answerVideo: bySource.get(answerVideo) } : {}),
+      design: displayDesign(s.design), answerDesign: displayDesign(s.answerDesign),
       ...(backdrop === undefined ? {} : { backdrop }), ...(answerBackdrop === undefined ? {} : { answerBackdrop }),
       ...(logo === undefined ? {} : { logo }), ...(answerLogo === undefined ? {} : { answerLogo }),
       position: s.position, title: s.title, text: s.text, round: s.roundTitle ?? '', roundId: s.roundId ?? '',
       boundary: ['round','roundheader','round-header','section'].includes(s.kind.toLowerCase()),
       ...(s.questionNumber ? { questionNumber: s.questionNumber } : {}), question: s.isQuestion,
-      recap: s.kind === 'recap', options: s.options, note: s.moderatorNote, answer: s.correctAnswer,
+      recap: s.kind === 'recap', options: s.options, note: s.moderatorNote, answer: displayAnswer(s.correctAnswer, s.kind) ?? '',
       explanation: s.answerExplanation ?? '', start: converted ? 0 : s.clipStartSeconds ?? 0,
       end: converted ? Number(resolved.clipEndSeconds) : s.clipEndSeconds, prompt, background, revealed };
   });
   const cues: number[] = [], results = { interim: [] as number[], final: [] as number[] };
   const show = normalizeShowPreferences(source.event.showPreferences);
   if (show.audioEnabled) for (const cue of Object.values(show.cues)) add(cue, 'audio', 0, cues);
-  const templates = offlineRecord(source.snapshot.resultTemplates);
-  for (const mode of ['interim','final'] as const) {
-    const design = offlineRecord(offlineRecord(templates[mode]).design);
-    for (const value of [design.backgroundImage, design.logoImage]) add(value, 'image', 0, results[mode]);
+  function template(mode: 'interim' | 'final') {
+    const { title, subtitle, design } = publicResultTemplate(source.snapshot, mode);
+    for (const value of [design?.backgroundImage, design?.logoImage]) add(value, 'image', 0, results[mode]);
+    return { title, subtitle, design: displayDesign(design), backdrop: bySource.get(design?.backgroundImage ?? ''), logo: bySource.get(design?.logoImage ?? '') };
   }
+  const templates = { interim: template('interim'), final: template('final') };
   // A shared answer file must never leak through a prompt, theme or results background.
   for (const list of [...slides.flatMap(s => [s.prompt, s.background]), cues, results.interim, results.final]) {
     for (let i = list.length - 1; i >= 0; i--) if (privateMedia.has(list[i]!)) list.splice(i, 1);
   }
-  return { slides, media, sources, cues, results };
+  return { slides, media, sources, cues, results, templates, show: { ...show, cues: {} } };
 }
 
 export async function preparePortable(eventId: string, expectedSnapshotId: string, auth: AuthIdentity, scope: OfflineScope): Promise<PortableBackup> {

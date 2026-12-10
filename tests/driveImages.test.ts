@@ -7,6 +7,7 @@ import { fetchPrivateImage, imageSourceUrl, MAX_PRIVATE_IMAGE_BYTES, publicImage
 
 const png = Buffer.alloc(24); Buffer.from([137,80,78,71,13,10,26,10]).copy(png); png.write('IHDR', 12);
 interface Plan {
+  requireAgent?: boolean;
   status?: number;
   headers?: IncomingHttpHeaders;
   chunks?: Buffer[];
@@ -21,7 +22,7 @@ function fixture(plans: Plan[] = [{}], addresses = ['93.184.216.34']) {
   const send = vi.fn((url: URL, options: RequestOptions, handler: (response: IncomingMessage) => void) => {
     void url; void options;
     const plan = plans[send.mock.calls.length - 1] ?? {}, req = new EventEmitter();
-    const response = Object.assign(new EventEmitter(), { statusCode: plan.status ?? 200,
+    const response = Object.assign(new EventEmitter(), { statusCode: plan.requireAgent && (options.headers as Record<string, string>)['User-Agent'] !== 'JustKviz-Media/1' ? 403 : plan.status ?? 200,
       headers: { 'content-type': 'image/png', ...plan.headers }, destroyed: false, emittedBytes: 0,
       destroy() { this.destroyed = true; req.emit('close'); return this; }, resume() { return this; } });
     responses.push(response);
@@ -178,6 +179,17 @@ test('global deadline bounds DNS and stalled response bodies and masks provider 
   expect(stalledBody.responses[0]?.destroyed).toBe(true);
   const failed = fixture(); failed.resolve.mockRejectedValueOnce(new Error('RAW DNS ERROR SECRET'));
   await expect(fetchPrivateImage('https://images.example.com/a.png', failed.transport)).rejects.toThrow('IMAGE_UNAVAILABLE');
+});
+
+test.each([
+  'https://upload.wikimedia.org/wikipedia/commons/a/ab/Image.png',
+  'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Image.png/640px-Image.png',
+  'https://img.ceskatelevize.cz/photo.png',
+  'https://d15-a.sdn.cz/d_15/photo.png',
+])('portable download identifies itself on each hop to %s (otherwise 403)', async url => {
+  const { transport } = fixture([{ requireAgent: true, status: 302, headers: { location: url } },
+    { requireAgent: true, status: 206, headers: { 'content-range': 'bytes 0-23/24' } }]);
+  expect((await externalPart(url, 'image', 0, transport)).bytes).toEqual(png);
 });
 
 test('portable media validates every redirect, pins DNS, refuses private networks and HTTP', async () => {

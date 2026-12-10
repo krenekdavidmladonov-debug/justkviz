@@ -8,7 +8,7 @@ interface Props {
   teams: { id: string; name: string; accepted?: boolean }[]; scores: Record<string, Score>; disabled: boolean;
   preserveRemovedDrafts?: boolean;
   onDirty: (dirty: boolean) => void; onPending: (pending: boolean) => void;
-  transport?: { save: (request: RoundScoreRequest) => Promise<RoundScoreResponse>; history: typeof loadHistory };
+  transport?: { local?: boolean; save: (request: RoundScoreRequest) => Promise<RoundScoreResponse>; history: typeof loadHistory };
 }
 function draftPoints(draft: Draft) {
   if (draft.clear) return { halfPoints: null };
@@ -101,7 +101,7 @@ export function RoundScoreForm({ eventId, snapshotId, scoringEpoch, roundId, rou
       retry.current = null;
       setDrafts(current => preserveRemovedDrafts ? Object.fromEntries(Object.entries(current).filter(([id]) => !accepted.has(id))) : {});
       setConflicts({}); setHistories({});
-      setNotice('Body kola jsou uložené. Potvrzeno serverem.');
+      setNotice(transport?.local ? 'Body kola jsou potvrzené.' : 'Body kola jsou uložené. Potvrzeno serverem.');
     } catch (issue) {
       const failure = issue as { code?: string; details?: RoundScoreResponse };
       if (failure.code === 'functions/aborted') {

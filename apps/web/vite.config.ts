@@ -2,6 +2,7 @@ import { defineConfig, loadEnv } from 'vite';
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { assertStagingEnvironment } from '../../tools/staging/guard.mjs';
+import { portableBuild } from './portableBuild';
 import { offlineBuild } from './offlineBuild';
 
 const publicV2Variables = new Set([
@@ -28,7 +29,7 @@ export default defineConfig(({ mode }) => {
   const offlineEnabled = mode === 'staging' ? offlineRelease === 'true' || offlineRelease === 'recovery'
     : env.VITE_FIREBASE_USE_EMULATORS === 'true' && env.VITE_FIREBASE_PROJECT_ID === 'demo-filmovy-kviz-v2';
   return {
-    plugins: [react(), ...(offlineEnabled ? [offlineBuild()] : [])],
+    plugins: [react(), portableBuild(), ...(offlineEnabled ? [offlineBuild()] : [])],
     build: { rollupOptions: { input: {
       main: fileURLToPath(new URL('./index.html', import.meta.url)),
       ...(offlineEnabled ? { offline: fileURLToPath(new URL('./offline.html', import.meta.url)) } : {}),
