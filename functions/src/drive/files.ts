@@ -1,3 +1,4 @@
+import { portableFileBytes, portablePartBytes } from '@filmovy-kviz/quiz-domain';
 import { createHash } from 'node:crypto';
 import { requireRealDriveRuntime } from './config.js';
 import { boundedString, DriveProviderError, folderId, parseDriveFolder, type DriveAccount } from './provider.js';
@@ -34,11 +35,12 @@ export interface DriveFiles {
   generateId: (accessToken: string) => Promise<string>;
   upload: (accessToken: string, input: DriveFileUpload) => Promise<DriveFileReference>;
   verify: (accessToken: string, account: DriveAccount, file: DriveFileReference) => Promise<DriveFileReference>;
+  downloadPart?: (accessToken: string, account: DriveAccount, file: DriveFileReference, offset: number) => Promise<Buffer>;
   download: (accessToken: string, account: DriveAccount, file: DriveFileReference) => Promise<Buffer>;
 }
-function validateReference(file: DriveFileReference): void {
+function validateReference(file: DriveFileReference, maximum: number): void {
   folderId(file.id); folderId(file.folderId);
-  if (!MIME_TYPES.has(file.mimeType) || !Number.isSafeInteger(file.size) || file.size < 1 || file.size > MAX_DRIVE_FILE_BYTES
+  if (!MIME_TYPES.has(file.mimeType) || !Number.isSafeInteger(file.size) || file.size < 1 || file.size > maximum
     || !/^[a-f0-9]{32}$/u.test(file.md5Checksum) || !/^[a-f0-9]{64}$/u.test(file.sha256)) fail();
 }
 function parseFile(data: Record<string, unknown>, account: DriveAccount, expected: DriveFileReference): DriveFileReference {
@@ -63,7 +65,7 @@ export class GoogleDriveFiles implements DriveFiles {
     private readonly timeoutMillis = 60_000) {}
 
   private async request<T>(url: string, accessToken: string, init: RequestInit, maximum: number,
-    handle: (response: Response, bytes: Buffer) => T): Promise<T> {
+    handle: (response: Response, bytes: Buffer) => T, checkHeaders?: (response: Response) => void): Promise<T> {
     requireRealDriveRuntime(this.environment);
     // Every destination is constructed here or validated as a Google resumable session.
     if (!/^[\x21-\x7e]{1,8192}$/u.test(accessToken)) fail();
@@ -76,6 +78,7 @@ export class GoogleDriveFiles implements DriveFiles {
           const response = await this.http(url, { ...init, headers: { ...init.headers, Authorization: 'Bearer ' + accessToken },
             redirect: 'error', signal: controller.signal });
           if (response.status === 401) throw new DriveProviderError(true);
+          checkHeaders?.(response);
           const length = response.headers.get('content-length');
           if (length !== null && (!/^\d+$/u.test(length) || Number(length) > maximum)) fail();
           reader = response.body?.getReader();
@@ -119,7 +122,10 @@ export class GoogleDriveFiles implements DriveFiles {
     try { return folderId(data.ids[0]); } catch { return fail(); }
   }
   async verify(token: string, account: DriveAccount, file: DriveFileReference): Promise<DriveFileReference> {
-    validateReference(file);
+    return this.verifyFile(token, account, file, MAX_DRIVE_FILE_BYTES);
+  }
+  private async verifyFile(token: string, account: DriveAccount, file: DriveFileReference, maximum: number) {
+    validateReference(file, maximum);
     // Both checks use the same pinned account/reference and must pass before any bytes are used.
     const [, metadata] = await Promise.all([
       this.folder(token, file.folderId, account),
@@ -157,6 +163,26 @@ export class GoogleDriveFiles implements DriveFiles {
     }, 65_536, response => { if (response.status !== 200 && response.status !== 201 && response.status !== 409) fail(); });
     // A replay conflict is accepted only if the already-created file still matches every binding.
     return this.verify(token, input.account, file);
+  }
+  /** Only for the ZIP writer, which verifies the whole-file SHA-256 before publishing any entry. */
+  async downloadPart(token: string, account: DriveAccount, file: DriveFileReference, offset: number): Promise<Buffer> {
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset % portablePartBytes || offset >= file.size) fail();
+    await this.verifyFile(token, account, file, portableFileBytes);
+    const end = Math.min(offset + portablePartBytes, file.size) - 1, length = end - offset + 1;
+    const bytes = await this.request(API + '/' + file.id + '?alt=media', token, {
+      headers: { Range: 'bytes=' + offset + '-' + end, 'Accept-Encoding': 'identity' },
+    }, length, (_, body) => {
+      if (body.length !== length) fail();
+      return body;
+    }, response => {
+      const headers = response.headers;
+      if (response.status !== 206 || headers.get('content-range') !== 'bytes ' + offset + '-' + end + '/' + file.size
+        || (headers.get('content-encoding') ?? 'identity') !== 'identity'
+        || headers.get('content-type')?.split(';')[0] !== file.mimeType
+        || (headers.has('content-length') && headers.get('content-length') !== String(length))) fail();
+    });
+    await this.verifyFile(token, account, file, portableFileBytes);
+    return bytes;
   }
   async download(token: string, account: DriveAccount, file: DriveFileReference): Promise<Buffer> {
     await this.verify(token, account, file);

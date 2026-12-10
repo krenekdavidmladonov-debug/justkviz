@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mapEditorSlide, parseQuizAsset, quizAssetReference, validOwnedMedia, youtubeVideoId } from '@filmovy-kviz/quiz-domain';
+import { mapEditorSlide, parseQuizAsset, quizAssetReference, validOwnedMedia, validPortableDriveMedia, youtubeVideoId } from '@filmovy-kviz/quiz-domain';
 import type { DriveImportSource } from '../drive/import-model.js';
 
 type YoutubeClipSource = Extract<DriveImportSource, { type: 'youtube' }>;
@@ -36,12 +36,14 @@ function exactSource(value: unknown, expected: YoutubeClipSource): boolean {
   return Object.keys(source).length === keys.length && keys.every(key => source[key] === expected[key]);
 }
 
-function verifiedCandidate(quizId: string, candidate: SnapshotClipAssetCandidate, source: YoutubeClipSource, fingerprint: string) {
+function verifiedCandidate(quizId: string, candidate: SnapshotClipAssetCandidate, source: YoutubeClipSource, fingerprint: string,
+  mode: 'online' | 'portable') {
+  const valid = mode === 'portable' ? validPortableDriveMedia : validOwnedMedia;
   if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return undefined;
   const asset = object(candidate.data), provenance = object(asset.privateProvenance), drive = object(asset.drive), file = object(drive.file);
   const job = object(candidate.job), output = object(job.output);
   if (!matches(candidate.id, sha256) || asset.assetId !== candidate.id || asset.quizId !== quizId || asset.status !== 'ready'
-    || asset.storageBackend !== 'drive' || asset.kind !== source.kind || !validOwnedMedia(asset.kind, asset.contentType, asset.size)
+    || asset.storageBackend !== 'drive' || asset.kind !== source.kind || !valid(asset.kind, asset.contentType, asset.size)
     || !matches(asset.importJobId, sha256) || hash(['drive-asset-v1', asset.importJobId]) !== candidate.id
     || provenance.field !== 'mediaSource' || provenance.sourceFingerprint !== fingerprint || !exactSource(provenance.source, source)
     || !nonnegativeInteger(provenance.sourceQuizRevision)
@@ -66,12 +68,13 @@ function verifiedCandidate(quizId: string, candidate: SnapshotClipAssetCandidate
  * This private view changes media only; normal publication must still allowlist and reveal answers.
  * File availability/privacy remain the media gateway's responsibility at playback time.
  */
-export function resolveSnapshotClip(quizId: string, rawSlide: Record<string, unknown>, candidates: readonly SnapshotClipAssetCandidate[]): Record<string, unknown> {
+export function resolveSnapshotClip(quizId: string, rawSlide: Record<string, unknown>, candidates: readonly SnapshotClipAssetCandidate[],
+  mode: 'online' | 'portable' = 'online'): Record<string, unknown> {
   const source = snapshotClipSource(rawSlide);
   if (!matches(quizId, id) || !source) return rawSlide;
   const fingerprint = hash(source);
   const verified = candidates.flatMap(candidate => {
-    const result = verifiedCandidate(quizId, candidate, source, fingerprint);
+    const result = verifiedCandidate(quizId, candidate, source, fingerprint, mode);
     return result ? [result] : [];
   }).sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0)[0];
   if (!verified) return rawSlide;

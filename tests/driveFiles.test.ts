@@ -141,6 +141,53 @@ test('private download returns exact verified bytes, rechecks after IO and rejec
   await expect(changed.files.download('token', account, file)).rejects.toThrow();
 });
 
+test('portable Drive requests exactly seven bounded ranges for 50 MiB with private metadata rechecked around every part', async () => {
+  const size = 50 * 1024 * 1024, chunk = 8 * 1024 * 1024;
+  let start = 0;
+  const { http, files } = fixture({ filePatch: { size: String(size) }, mediaResponse: () => {
+    const end = Math.min(start + chunk, size) - 1;
+    return new Response(new Uint8Array(end - start + 1), { status: 206, headers: {
+      'Content-Type': file.mimeType, 'Content-Range': 'bytes ' + start + '-' + end + '/' + size,
+    } });
+  } });
+  const ranges = [];
+  while (start < size) {
+    const part = await files.downloadPart('token', account, { ...file, size }, start);
+    expect(part.length).toBe(Math.min(chunk, size - start));
+    ranges.push('bytes=' + start + '-' + (start + part.length - 1));
+    start += part.length;
+  }
+  const media = http.mock.calls.filter(([url]) => requestUrl(url).endsWith('?alt=media'));
+  expect(media).toHaveLength(7);
+  expect(media.map(([, init]) => new Headers(init?.headers).get('range'))).toEqual(ranges);
+  expect(start).toBe(size);
+  expect(http).toHaveBeenCalledTimes(7 * 5);
+});
+
+test('portable Drive rejects ignored, mislabelled, truncated or oversized ranges and changed privacy', async () => {
+  const offset = 8 * 1024 * 1024, size = offset + bytes.length;
+  const reference = { ...file, size }, filePatch = { size: String(size) };
+  const headers = { 'Content-Type': file.mimeType, 'Content-Range': 'bytes ' + offset + '-' + (size - 1) + '/' + size };
+  for (const response of [
+    new Response(bytes, { headers }), new Response(bytes, { status: 206, headers: { ...headers, 'Content-Range': 'bytes 0-1/2' } }),
+    new Response(bytes, { status: 206, headers: { ...headers, 'Content-Encoding': 'gzip' } }),
+    new Response(bytes, { status: 206, headers: { ...headers, 'Content-Type': 'text/html' } }),
+    new Response(bytes.subarray(1), { status: 206, headers }), new Response(Buffer.alloc(bytes.length + 1), { status: 206, headers }),
+  ]) {
+    await expect(fixture({ filePatch, mediaResponse: () => response }).files.downloadPart('token', account, reference, offset))
+      .rejects.toBeInstanceOf(DriveProviderError);
+  }
+  const changed = fixture({ filePatch, mediaResponse: () => {
+    filePatch.size = '1';
+    return new Response(bytes, { status: 206, headers });
+  } });
+  await expect(changed.files.downloadPart('token', account, reference, offset)).rejects.toThrow();
+  const invalid = fixture();
+  for (const start of [-1, 1, NaN, 2 * offset]) await expect(invalid.files.downloadPart('token', account, reference, start)).rejects.toThrow();
+  await expect(invalid.files.downloadPart('token', account, { ...file, size: 300 * 1024 * 1024 + 1 }, 0)).rejects.toThrow();
+  expect(invalid.http).not.toHaveBeenCalled();
+});
+
 test('verifies live folder and file concurrently while retaining both checks before byte download', async () => {
   const pending = new Map<string, (response: Response) => void>();
   const http = vi.fn<typeof fetch>(url => new Promise(resolve => { pending.set(new URL(requestUrl(url)).pathname, resolve); }));

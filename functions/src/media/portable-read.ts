@@ -1,8 +1,8 @@
 import { getFirestore } from 'firebase-admin/firestore';
-import { parseQuizAsset, validOwnedMedia } from '@filmovy-kviz/quiz-domain';
+import { parseQuizAsset, validOwnedMedia, validPortableDriveMedia } from '@filmovy-kviz/quiz-domain';
 import { authorize, freshIdentity, type AuthIdentity } from '../access/authorization.js';
 import { assertEventOperational } from '../events/guards.js';
-import { readDriveAsset } from '../drive/media-read.js';
+import { readPortableDrivePart } from '../drive/media-read.js';
 import { offlineId, offlineInput, offlinePermissions, offlineRecord, offlineUnavailable } from '../offline/source.js';
 import { portableAssetDelivery, portablePin } from '../offline/portable.js';
 import { externalPart, maxExternalBytes, partBytes, validSignature, type MediaPart } from './external.js';
@@ -10,8 +10,8 @@ import { assetPath } from './model.js';
 import { mediaBucket } from './storage.js';
 
 export async function readPortableMedia(auth: AuthIdentity, query: unknown, environment: string,
-  io = { drive: readDriveAsset, external: externalPart }): Promise<MediaPart> {
-  const input = offlineInput(query, ['portable', 'eventId', 'index', 'offset']);
+  io = { drive: readPortableDrivePart, external: externalPart }): Promise<MediaPart> {
+  const input = offlineInput(query, ['portable', 'eventId', 'index', 'offset', 'integrity']);
   const eventId = offlineId(input.eventId), exportId = offlineId(input.portable);
   const index = Number(offlineId(input.index)), offset = Number(offlineId(input.offset));
   if (!Number.isSafeInteger(index) || index < 0 || !Number.isSafeInteger(offset) || offset < 0 || offset >= maxExternalBytes || offset % partBytes) throw offlineUnavailable();
@@ -36,19 +36,22 @@ export async function readPortableMedia(auth: AuthIdentity, query: unknown, envi
       if (!parsed) return { reference: entry.reference, kind: entry.kind };
       if (parsed.quizId !== assignment.quizId) throw offlineUnavailable();
       const asset = (await tx.get(db.doc(`quizzes/${parsed.quizId}/mediaAssets/${parsed.assetId}`))).data();
-      if (!asset || asset.status !== 'ready' || typeof asset.generation !== 'string' || !validOwnedMedia(asset.kind, asset.contentType, asset.size)
-        || portablePin(asset) !== entry.pin) throw offlineUnavailable();
-      return { asset, parsed, reference: entry.reference, kind: entry.kind };
+      if (!asset || asset.status !== 'ready' || typeof asset.generation !== 'string' || portablePin(asset) !== entry.pin) throw offlineUnavailable();
+      const { drive, missing } = portableAssetDelivery(asset);
+      const valid = drive ? validPortableDriveMedia : validOwnedMedia;
+      if (missing || !valid(asset.kind, asset.contentType, asset.size)) throw offlineUnavailable();
+      // An older ZIP writer only checked ETag. Never give it unverified multipart bytes.
+      if (drive && Number(asset.size) > partBytes && input.integrity !== 'sha256') throw offlineUnavailable();
+      return { asset, parsed, drive, reference: entry.reference, kind: entry.kind };
     });
   }
-  const { asset, parsed, reference, kind } = await check();
+  const { asset, parsed, drive, reference, kind } = await check();
   let part: MediaPart;
   if (asset && parsed) {
     const total = Number(asset.size), end = Math.min(offset + partBytes, total);
-    const { drive, missing } = portableAssetDelivery(asset);
-    if (missing || end <= offset) throw offlineUnavailable();
+    if (end <= offset) throw offlineUnavailable();
     const bytes = drive
-      ? await io.drive(asset, parsed.quizId)
+      ? await io.drive(asset, parsed.quizId, offset)
       : (await mediaBucket().file(assetPath(parsed.quizId, parsed.assetId), { generation: String(asset.generation) })
         .download({ start: offset, end: end - 1, decompress: false }))[0];
     const contentType = String(asset.contentType);

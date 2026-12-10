@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterEach, expect, test, vi } from 'vitest';
 import { portableAssetDelivery } from '../functions/src/offline/portable';
 import type { PortableBackup } from '../packages/quiz-domain/src/portable';
@@ -16,8 +17,8 @@ function backup(): PortableBackup {
     media: [{ index: 0, kind: 'video', positions: [2, 3] }] };
 }
 
-test('private Drive fits exactly one part, larger files are skipped without affecting Storage or the rest of the ZIP', async () => {
-  const size = 8 * 1024 * 1024, reason = 'soubor je pro zálohu příliš velký';
+test('private Drive accepts 300 MiB, larger files are skipped without affecting Storage or the rest of the ZIP', async () => {
+  const size = 300 * 1024 * 1024, reason = 'soubor je pro zálohu příliš velký';
   for (const marker of [{ drive: {} }, { storageBackend: 'drive' }, { generation: 'drive:abc' }]) {
     expect(portableAssetDelivery({ ...marker, size })).toEqual({ drive: true, missing: undefined });
     expect(portableAssetDelivery({ ...marker, size: size + 1 })).toEqual({ drive: true, missing: reason });
@@ -37,6 +38,27 @@ test('private Drive fits exactly one part, larger files are skipped without affe
   expect(zip).toContain('media/1.png');
   expect(zip).not.toContain('media/0.mp4');
   expect(zip).toContain('Snímek 3: médium chybí (' + reason + ')');
+});
+
+test('same-length corruption despite a stable pin omits the Drive entry and still archives the following image', async () => {
+  const first = new Uint8Array(8 * 1024 * 1024), tail = new Uint8Array(17), size = first.length + tail.length;
+  const content = backup(), parts: Uint8Array[] = [];
+  content.media[0]!.size = size;
+  content.media[0]!.sha256 = createHash('sha256').update(first).update(tail).digest('hex');
+  content.media.push({ index: 1, kind: 'image', positions: [4] });
+  tail[3] = 1;
+  const video = { 'Content-Type': 'video/mp4', 'X-Total-Bytes': String(size), ETag: 'unchanged' };
+  const fetcher = vi.fn().mockResolvedValueOnce(new Response(first, { headers: video }))
+    .mockResolvedValueOnce(new Response(tail, { headers: video }))
+    .mockResolvedValueOnce(new Response(new Uint8Array(24), { headers: { 'Content-Type': 'image/png', 'X-Total-Bytes': '24', ETag: 'image' } }));
+  vi.stubGlobal('fetch', fetcher);
+  await writeZip(new WritableStream({ write(chunk) { parts.push(chunk); } }), content, 'actor', new AbortController().signal, () => undefined);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  expect(warnings(content)).toHaveLength(2);
+  const zip = Buffer.concat(parts).toString();
+  expect(zip).not.toContain('media/0.mp4');
+  expect(zip).toContain('kontrolou integrity');
+  expect(zip).toContain('media/1.png');
 });
 
 test('an interrupted or changed second part leaves a valid archive with warnings for every slide and no partial media', async () => {
