@@ -51,7 +51,7 @@ export async function externalPart(source: string, kind: string, offset: number,
     const part = await new Promise<MediaPart | URL>((accept, reject) => {
       const fail = () => reject(unavailable());
       const req = send(url, { agent: false, family: 4, lookup: (_host, _options, callback) => callback(null, addresses[0]!, 4),
-        headers: { 'Accept-Encoding': 'identity', Range: 'bytes=' + offset + '-' + (offset + partBytes - 1) } }, res => {
+        headers: { 'User-Agent': 'JustKviz-Media/1', 'Accept-Encoding': 'identity', Range: 'bytes=' + offset + '-' + (offset + partBytes - 1) } }, res => {
         res.on('error', fail);
         const { statusCode: status, headers } = res;
         if ([301,302,303,307,308].includes(status ?? 0) && headers.location) {

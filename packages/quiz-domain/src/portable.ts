@@ -1,4 +1,5 @@
 import { ownedMediaTypes } from './media-assets.js';
+import type { ShowPreferences } from './show-mode.js';
 import type { SlideDesign } from './design.js';
 import type { OfflineMediaKind, OfflineRound, OfflineScore } from './offline-event.js';
 
@@ -12,7 +13,22 @@ export function validPortableDriveMedia(kind: unknown, type: unknown, size: unkn
     && typeof size === 'number' && Number.isSafeInteger(size) && size > 0 && size <= portableFileBytes;
 }
 
+export interface PortableTemplate {
+  title?: string;
+  subtitle?: string;
+  design: Omit<SlideDesign, 'backgroundImage' | 'logoImage'>;
+  backdrop?: number;
+  logo?: number;
+}
 export interface PortableSlide {
+  kind: string;
+  questionCount?: number;
+  imageLayout?: string;
+  backgroundOverlay?: number;
+  presentation: { answerOverlay?: number; backgroundOverlay?: number; sourceQuestionNumber?: string };
+  questionImage?: number;
+  answerImage?: number;
+  answerVideo?: number;
   position: number;
   title: string;
   text: string;
@@ -58,6 +74,8 @@ export interface PortableBackup {
   scores: readonly OfflineScore[];
   slides: PortableSlide[];
   media: PortableMedia[];
+  templates?: Record<'interim' | 'final', PortableTemplate>;
+  show?: ShowPreferences;
   cues: number[];
   results: { interim: number[]; final: number[] };
 }

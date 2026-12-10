@@ -369,6 +369,7 @@ export function SlideRenderer({
         {!standalonePhoto && <header className="slide-brand"><span>{quizTitle}</span>{design.showLogo !== false && (design.logoImage ? <span className="slide-custom-logo"><AssetImage source={design.logoImage} alt="Logo pořadatele" sessionId={mediaSessionId} mediaRole="logo-image" {...imageDiagnostic('logo-image')} /></span> : <Brand />)}</header>}
         {content}
         {!standalonePhoto && design.showRoundTitle !== false && model.roundTitle && model.isQuestionLike && <footer className="slide-round-title">{roundLabel && !/^\s*\d+\.\s*KOLO\b/iu.test(model.roundTitle) ? `${roundLabel} · ${model.roundTitle}` : model.roundTitle}</footer>}
+        {!liveEventsEnabled && !showAnswer && model.contentKind === 'video' && !model.mediaSource && <p className="projector-media-error" role="status">Video není v offline záloze dostupné.</p>}
         {showMediaError && <p className="projector-media-error" role="status">Médium se nepodařilo přehrát. Moderátor může použít Pustit znovu nebo pokračovat otázkou.</p>}
       </div>
     </article>

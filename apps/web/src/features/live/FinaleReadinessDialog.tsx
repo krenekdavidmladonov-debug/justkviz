@@ -2,7 +2,8 @@ import { useEffect, useRef } from 'react';
 import type { ResultsPreview } from '../leaderboard/types';
 import './finale-readiness.css';
 
-export function FinaleReadinessDialog({ preview, eventId, onClose, onRetry, onPreview }: {
+export function FinaleReadinessDialog({ preview, eventId, onScoring, onClose, onRetry, onPreview }: {
+  readonly onScoring?: () => void;
   readonly preview: ResultsPreview;
   readonly eventId: string;
   readonly onClose: () => void;
@@ -32,7 +33,7 @@ export function FinaleReadinessDialog({ preview, eventId, onClose, onRetry, onPr
     </> : <p>Zatím nejsou přihlášené týmy. V bodování přidejte týmy a zapište jejich výsledky.</p>}
     <div className="finale-readiness-actions">
       {onPreview && <button type="button" className="secondary-button" onClick={onPreview}>Náhled s ukázkovými týmy</button>}
-      <a className="primary-button" href={`/admin/events/${encodeURIComponent(eventId)}/scoring`} target="_blank" rel="noreferrer">Otevřít bodování ↗</a>
+      {onScoring ? <button className="primary-button" type="button" onClick={onScoring}>Otevřít bodování</button> : <a className="primary-button" href={`/admin/events/${encodeURIComponent(eventId)}/scoring`} target="_blank" rel="noreferrer">Otevřít bodování ↗</a>}
       <button type="button" className="secondary-button" onClick={onRetry}>Zkontrolovat znovu</button>
       <button type="button" className="secondary-button" onClick={onClose}>Zpět do kvízu</button>
     </div>

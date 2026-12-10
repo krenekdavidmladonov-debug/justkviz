@@ -47,7 +47,10 @@ export function OfflinePreparationLink({ eventId, snapshotId, actorId, can }: {
     controller.current = new AbortController();
     setBytes(0);
     const size = await saveZip(copy, actorId, controller.current.signal, setBytes);
-    setBackup(copy); setMessage('Záloha je připravená · ' + mb(size) + '. Rozbalte celý ZIP a otevřete JustKviz-offline.html.');
+    setBackup(copy);
+    const count = copy.media.filter(item => item.missing).length;
+    setMessage('Záloha je připravená · ' + mb(size) + '. V uloženém ZIPu chybí médií: ' + count
+      + (count ? '. Zkontrolujte seznam u snímků výše.' : '.') + ' Rozbalte celý ZIP a otevřete JustKviz-offline.html.');
   }
   async function review(file: Sheet, decisions: OfflineSyncResolution[]) {
     setPreview(undefined);
@@ -66,20 +69,20 @@ export function OfflinePreparationLink({ eventId, snapshotId, actorId, can }: {
     <h2>Kvíz bez připojení</h2>
     {mode !== 'recovery' && <>
       <p>ZIP otevřete i na jiném notebooku. Obsahuje správné odpovědi bez hesla. Uschovejte ho v soukromí.</p>
-      <button disabled={busy} onClick={() => void run(prepare)}>Stáhnout offline zálohu</button>
+      <button className="primary-button" disabled={busy} onClick={() => void run(prepare)}>Stáhnout offline zálohu</button>
       {backup && <div>
         <p>Záloha obsahuje stav k {new Date(backup.issuedAt).toLocaleString('cs-CZ')}.</p>
         <p>Média v záloze: {backup.media.length - missing} · Chybí: {missing} · Odhad velikosti: {mb(backup.media.reduce((sum,m) => sum + (m.size ?? 0), 0))}
           {backup.media.some(m => !m.size && !m.missing) && ' + externí média (velikost se ověří při stahování)'}</p>
         {backup.scores.length > 200 && <p role="alert">Zálohu lze přehrát a bodovat. Pro více než 200 výsledků týmů v kolech není dostupný automatický import.</p>}
         {!backup.teams.length && <p>Zatím nejsou potvrzené týmy. Záloha bude sloužit jen k promítání.</p>}
-        <ul>{warnings(backup).map((warning,i) => <li key={i}>{warning}</li>)}</ul>
-        <button disabled={busy} onClick={() => void run(download)}>Uložit ZIP</button>
+        <ul aria-label="Chybějící média podle snímků">{warnings(backup).map((warning,i) => <li key={i}>{warning}</li>)}</ul>
+        <button className="secondary-button" disabled={busy} onClick={() => void run(download)}>Uložit ZIP</button>
         {bytes !== undefined && <><span role="status"> Stahuji · {mb(bytes)} </span>
-          <button onClick={() => controller.current?.abort()}>Zrušit stažení</button></>}
+          <button className="secondary-button" onClick={() => controller.current?.abort()}>Zrušit stažení</button></>}
       </div>}
     </>}
-    <p><button disabled={busy} onClick={() => input.current?.click()}>Nahrát výsledky z offline zálohy</button></p>
+    <p><button className="secondary-button" disabled={busy} onClick={() => input.current?.click()}>Nahrát výsledky z offline zálohy</button></p>
     <input hidden ref={input} type="file" accept=".json" aria-label="Soubor výsledků" onChange={e => {
       const file = e.target.files?.[0]; e.target.value = '';
       if (file) void run(async () => { setPreview(undefined); setSheet(undefined); await review(await readResults(file, eventId), []); });
@@ -104,16 +107,16 @@ export function OfflinePreparationLink({ eventId, snapshotId, actorId, can }: {
           <select name={'cell'+i}><option value="online">Ponechat online ({points(c.online?.halfPoints)})</option>
             <option value="offline">Přepsat ze zálohy ({points(c.local?.halfPoints)})</option></select></label>)}
         <label>Důvod přepsání online bodů<input name="reason" maxLength={300} /></label>
-        <button disabled={busy}>Přepočítat náhled</button>
+        <button className="secondary-button" disabled={busy}>Přepočítat náhled</button>
       </form>}
       {!preview.conflicts.length && <>
         <ul>{preview.changes?.map((c,i) => <li key={i}>{c.team} · {c.round} · {points(c.before)} → {points(c.after)}</li>)}</ul>
         <h4>Výsledné pořadí</h4>
         <ol>{(preview.merged ?? preview.local).rows.map((r,i) => <li key={i} value={r.rank}>{r.teamName} · {points(r.halfPoints)}</li>)}</ol>
         <p>Potvrzením uložíte body, uzavřete registrace a dokončíte akci.</p>
-        <button disabled={busy || !(preview.merged ?? preview.local).complete} onClick={() => void run(commit)}>Potvrdit výsledky a dokončit akci</button>
+        <button className="secondary-button" disabled={busy || !(preview.merged ?? preview.local).complete} onClick={() => void run(commit)}>Potvrdit výsledky a dokončit akci</button>
       </>}
-      <button disabled={busy} onClick={() => setPreview(undefined)}>Zavřít náhled</button>
+      <button className="secondary-button" disabled={busy} onClick={() => setPreview(undefined)}>Zavřít náhled</button>
     </div>}
     <p role="status">{message || (busy && bytes === undefined ? 'Ověřuji data…' : '')}</p>
   </section>;

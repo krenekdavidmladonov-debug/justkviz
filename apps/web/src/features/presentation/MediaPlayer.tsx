@@ -77,17 +77,18 @@ function NativeMediaPlayer({ source, command, generation, startSeconds, endSecon
     const timeout = window.setTimeout(() => { fail('timeout'); abort.abort(); }, 15_000);
     const measure = callbacks.current.onResourceTiming;
     const loadGeneration = callbacks.current.generation;
-    const load = parseQuizAsset(source) && offline ? offline.resolve(source,abort.signal) : parseQuizAsset(source) ? readQuizMediaBlob(source, abort.signal, sessionId, snapshotId, measure && (stage => {
+    const local = offline?.localFile?.(source);
+    const load = local ? Promise.resolve(null) : parseQuizAsset(source) && offline ? offline.resolve(source,abort.signal) : parseQuizAsset(source) ? readQuizMediaBlob(source, abort.signal, sessionId, snapshotId, measure && (stage => {
       if (active && !abort.signal.aborted) measure(loadGeneration, stage);
     })) : Promise.resolve(null);
     void load.then(blob => {
       if (!active || abort.signal.aborted || !host.current) return;
       window.clearTimeout(timeout);
-      const kind = blob ? (blob.type === 'video/mp4' ? 'video' : 'audio') : directMediaKind(source);
+      const kind = local?.kind ?? (blob ? (blob.type === 'video/mp4' ? 'video' : 'audio') : directMediaKind(source));
       if (blob && !validOwnedMedia(kind, blob.type, blob.size)) { fail('invalid-media'); return; }
       if (blob) objectUrl = URL.createObjectURL(blob);
       player = document.createElement(kind === 'video' ? 'video' : 'audio');
-      player.controls = false; player.preload = 'auto'; player.src = objectUrl ?? source;
+      player.controls = false; player.preload = 'auto'; player.src = local?.url ?? objectUrl ?? source;
       player.setAttribute('aria-label', kind === 'video' ? 'Video ukázka' : 'Vlastní audio');
       if (player instanceof HTMLVideoElement) player.playsInline = true;
       host.current.replaceChildren(player); debug(1);

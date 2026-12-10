@@ -445,8 +445,9 @@ export function parseOfflineOperation(value: unknown): OfflineOperation {
     }
     return op as unknown as OfflineOperation;
 }
-export function calculateOfflineResults(manifest: OfflineEventManifest, scores: readonly OfflineScore[], throughRoundId: string): {
+export function calculateOfflineResults(manifest: { rounds: readonly OfflineRound[]; teams: readonly Pick<OfflineTeam, 'id' | 'name'>[] }, scores: readonly OfflineScore[], throughRoundId: string): {
     rows: OfflineResultRow[];
+    rowTeamIds: string[];
     complete: boolean;
     missing: {
         teamId: string;
@@ -486,7 +487,7 @@ export function calculateOfflineResults(manifest: OfflineEventManifest, scores: 
         }
         return { rank, teamName: team.teamName, halfPoints: team.halfPoints };
     });
-    return { rows, complete: missing.length === 0 && rows.length > 0, missing };
+    return { rows, rowTeamIds: totals.map(t => t.id), complete: missing.length === 0 && rows.length > 0, missing };
 }
 export function reduceOfflineCommand(manifest: OfflineEventManifest, state: OfflineState, command: OfflineCommand): OfflineState {
     if (state.status === 'ended') {

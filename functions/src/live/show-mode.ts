@@ -1,4 +1,4 @@
-import { normalizeShowPreferences, parseInterimBackdrop, type InterimBackdrop, type ShowCue, type PublicResultRow } from '@filmovy-kviz/quiz-domain';
+import { parseInterimBackdrop, type InterimBackdrop } from '@filmovy-kviz/quiz-domain';
 import { buildPublicSessionState } from './publication.js';
 import { applyLiveSessionAction } from './session-machine.js';
 import { displayAnswer } from './publication.js';
@@ -52,20 +52,4 @@ export function restoreInterimReturn(session: PrivateLiveSession, slide: Private
   }
   return { session: updated, slide, restored: true };
 }
-export function makeShowCue(id: string, kind: ShowCue['kind'], preferences: unknown, startedAt: number, motion?: unknown): ShowCue {
-  if (motion !== undefined && motion !== 'animate' && motion !== 'static') throw new Error('Invalid cue motion.');
-  const prefs = normalizeShowPreferences(preferences);
-  const enabled = prefs.motion !== 'none' && (kind !== 'winners' || prefs.winnerAnimation)
-    && (!['third', 'second'].includes(kind) || prefs.topThree);
-  return { id, kind, intensity: prefs.motion, topThree: prefs.topThree, winnerAnimation: prefs.winnerAnimation,
-    motion: motion === 'static' || !enabled ? 'static' : 'animate', startedAt,
-    durationMs: enabled && motion !== 'static' ? prefs.motion === 'show' ? kind === 'winners' ? 2400 : 1600 : 650 : 0 };
-}
-/** Stable private IDs compare only explicitly confirmed versions, never names or live scores. */
-export function attachResultMovement(rows: PublicResultRow[], rowTeamIds: readonly string[], current: Record<string, number>, previous?: Record<string, number>): PublicResultRow[] {
-  return rows.map((row, index) => {
-    const teamId = rowTeamIds[index], old = teamId === undefined ? undefined : previous?.[teamId];
-    return { rank: row.rank, teamName: row.teamName, halfPoints: row.halfPoints,
-      ...(teamId !== undefined && current[teamId] === row.rank && Number.isSafeInteger(old) && old! > 0 && old! <= 1000 ? { movement: old! - row.rank } : {}) };
-  });
-}
+export { makeShowCue, attachResultMovement } from '@filmovy-kviz/quiz-domain';

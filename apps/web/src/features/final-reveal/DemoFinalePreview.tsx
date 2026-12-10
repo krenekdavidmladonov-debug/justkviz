@@ -35,7 +35,7 @@ function cueFor(index: number, revision: number): ShowCue {
 }
 
 /** Entirely local sample presentation. This component has no event, session, API or channel input. */
-export function DemoFinalePreview({ onClose }: { readonly onClose: () => void }) {
+export function DemoFinalePreview({ onClose, offline = false }: { readonly offline?: boolean; readonly onClose: () => void }) {
   const modal = useRef<HTMLDialogElement>(null), closeButton = useRef<HTMLButtonElement>(null);
   const [frame, setFrame] = useState<{ index: number; revision: number; cue?: ShowCue }>({ index: -1, revision: 0 });
   const [musicEnabled, setMusicEnabled] = useState(false);
@@ -88,7 +88,7 @@ export function DemoFinalePreview({ onClose }: { readonly onClose: () => void })
         <button type="button" className="secondary-button" onClick={() => show(0)}>Přehrát znovu</button>
       </div>
     </div>
-    <label className="demo-finale-music"><input type="checkbox" checked={musicEnabled} onChange={event => setMusicEnabled(event.target.checked)} /> Přehrát hudbu vítězům (YouTube)</label>
+    {!offline && <label className="demo-finale-music"><input type="checkbox" checked={musicEnabled} onChange={event => setMusicEnabled(event.target.checked)} /> Přehrát hudbu vítězům (YouTube)</label>}
     {musicEnabled && (page?.rank === 1 || page?.mode === 'table') && <WinnerMusic />}
   </dialog>;
 }
