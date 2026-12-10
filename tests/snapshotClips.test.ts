@@ -70,6 +70,15 @@ test('resolves a matching immutable import by changing only private media view f
   expect(verifiedOriginalYoutubeSource(result)).toBe(originalUrl);
 });
 
+test('only portable exports resolve verified Drive clips over the online media limit', () => {
+  const raw = slide(), imported = candidate(raw);
+  for (const path of ['data.size', 'data.drive.file.size', 'job.output.size']) change(path, 50 * 1024 * 1024)(imported);
+  expect(resolveSnapshotClip('quiz', raw, [imported])).toBe(raw);
+  expect(resolveSnapshotClip('quiz', raw, [imported], 'portable').mediaSource).toBe('quiz-asset:quiz/' + imported.id);
+  change('job.output.size', 1024)(imported);
+  expect(resolveSnapshotClip('quiz', raw, [imported], 'portable')).toBe(raw);
+});
+
 test('matches by exact canonical descriptor rather than source object key insertion order', () => {
   const raw = slide(), imported = candidate(raw);
   const reordered = { endSeconds: 23, startSeconds: 10, videoId: 'abcdefghijk', kind: 'video', type: 'youtube' };

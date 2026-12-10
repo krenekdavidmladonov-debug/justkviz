@@ -10,7 +10,7 @@ import { chromium, expect } from '@playwright/test';
 import { offlineEventFixture, offlinePrivateAnswer, offlinePrivateNote } from './offline-event-fixture.mjs';
 import { requireFullEmulatorEnvironment } from '../../tools/local-emulator-environment.mjs';
 import { createTokenVault } from '../../functions/lib/email/token-vault.js';
-import { readDriveAsset } from '../../functions/lib/drive/media-read.js';
+import { readPortableDrivePart } from '../../functions/lib/drive/media-read.js';
 import { readPortableMedia } from '../../functions/lib/media/portable-read.js';
 
 const button = (page, name) => page.getByRole('button', { name, exact: true });
@@ -70,6 +70,16 @@ export async function verifyPortableBackup({ assets, directory, signInOnline, or
       storageBackend: 'drive', generation: 'drive:' + drive.sha256, sha256: drive.sha256,
       drive: { ownerUid, connectionGeneration: 1, accountPermissionId: account.permissionId, file },
     });
+    // Keep the playable MP4 and append a valid ISO BMFF free-space box.
+    const video = f.media.find(m => m.kind === 'video'), large = Buffer.alloc(50 * 1024 * 1024, 0x5a);
+    video.bytes.copy(large);
+    large.writeUInt32BE(large.length - video.bytes.length, video.bytes.length);
+    large.write('free', video.bytes.length + 4);
+    const largeFile = { id: 'demo_video', folderId: folder.id, mimeType: video.contentType, size: large.length,
+      sha256: createHash('sha256').update(large).digest('hex'), md5Checksum: createHash('md5').update(large).digest('hex') };
+    const videoRef = db.doc('quizzes/' + f.quizId + '/mediaAssets/' + video.assetId);
+    await videoRef.update({ storageBackend: 'drive', size: large.length, generation: 'drive:' + largeFile.sha256, sha256: largeFile.sha256,
+      drive: { ownerUid, connectionGeneration: 1, accountPermissionId: account.permissionId, file: largeFile } });
     const registration = (await event.collection('registrations').limit(1).get()).docs[0];
     await registration.ref.update({ email: 'PRIVATE_CONTACT@example.test', phone: 'PRIVATE_PHONE' });
     const query = { eventId, format: 'zip', expectedSnapshotId: f.snapshotId, expectedActorId: f.user.uid };
@@ -78,7 +88,7 @@ export async function verifyPortableBackup({ assets, directory, signInOnline, or
     await assert.rejects(f.call('prepareOfflineEvent', query), e => e.code === 'functions/permission-denied');
     await f.memberRef.set(member);
     const driveRef = db.doc('quizzes/' + f.quizId + '/mediaAssets/' + drive.assetId);
-    const overLimit = 8 * 1024 * 1024 + 1;
+    const overLimit = 300 * 1024 * 1024 + 1;
     await driveRef.update({ size: overLimit, 'drive.file.size': overLimit });
     const future = await f.call('prepareOfflineEvent', query);
     const omitted = future.media.find(m => m.missing === 'soubor je pro zálohu příliš velký');
@@ -103,20 +113,38 @@ export async function verifyPortableBackup({ assets, directory, signInOnline, or
     const prepared = (await response.json()).result;
     assert(prepared?.exportId, 'Expected an authorized portable export');
     const row = prepared.slides.find(s => s.position === image.get('position'));
-    const synthetic = [row.prompt[0], row.revealed[0]];
+    const largeMedium = prepared.media.find(m => m.size === large.length);
+    assert.equal(largeMedium?.sha256, largeFile.sha256);
+    const synthetic = [row.prompt[0], row.revealed[0], largeMedium.index], offsets = [];
     const token = await require('firebase-admin/auth').getAuth(app).verifyIdToken(await f.user.getIdToken());
     const auth = { token, uid: token.uid };
     const io = {
-      drive: (asset, quizId) => readDriveAsset(asset, quizId, {
+      drive: (asset, quizId, offset) => readPortableDrivePart(asset, quizId, offset, {
         config: { vault },
         provider: { refresh: async () => ({ accessToken: 'synthetic' }), account: async () => account, folder: async () => folder },
-        files: { download: async (_token, _account, ref) => { assert.deepEqual(ref, file); return drive.bytes; } },
+        files: {
+          download: async (_token, _account, ref) => { assert.deepEqual(ref, file); return drive.bytes; },
+          downloadPart: async (_token, _account, ref, start) => {
+            assert.deepEqual(ref, largeFile);
+            offsets.push(start);
+            return large.subarray(start, start + 8 * 1024 * 1024);
+          },
+        },
       }),
       external: async reference => {
         assert.equal(reference, external);
         return { contentType: 'image/png', total: assets[0].bytes.length, bytes: assets[0].bytes, etag: 'synthetic' };
       },
     };
+    const legacyQuery = { portable: prepared.exportId, eventId, index: String(largeMedium.index), offset: '0' };
+    await assert.rejects(readPortableMedia(auth, legacyQuery, env.projectId, io), e => e.code === 'failed-precondition');
+    await assert.rejects(readPortableMedia(auth, { ...legacyQuery, integrity: 'sha256' }, env.projectId, {
+      ...io, drive: async () => {
+        await videoRef.update({ 'drive.file.id': 'changed_id' });
+        return large.subarray(0, 8 * 1024 * 1024);
+      },
+    }), e => e.code === 'failed-precondition');
+    await videoRef.update({ 'drive.file.id': largeFile.id });
     // Only replace the external providers. Exercise the server reader against real demo membership and export records.
     await page.route('**/readQuizMedia?*', async route => {
       const args = Object.fromEntries(new URL(route.request().url()).searchParams);
@@ -133,7 +161,11 @@ export async function verifyPortableBackup({ assets, directory, signInOnline, or
     assert.match(files.get('NAVOD.txt').toString(), /Snímek \d+: médium chybí/u);
     const html = files.get('JustKviz-offline.html').toString();
     assert(!/PRIVATE_CONTACT|PRIVATE_PHONE|media\.example\.org|quiz-asset:/u.test(html));
-    for (const asset of assets) assert([...files.values()].some(bytes => bytes.equals(asset.bytes)), 'Missing ' + asset.contentType);
+    assert.deepEqual(offsets, [0, 8, 16, 24, 32, 40, 48].map(mib => mib * 1024 * 1024));
+    const extractedVideo = files.get('media/' + largeMedium.index + '.mp4');
+    assert.equal(extractedVideo.length, large.length);
+    assert.equal(createHash('sha256').update(extractedVideo).digest('hex'), largeFile.sha256);
+    for (const asset of assets.filter(a => a.kind !== 'video')) assert([...files.values()].some(bytes => bytes.equals(asset.bytes)), 'Missing ' + asset.contentType);
     const launchCold = () => chromium.launchPersistentContext(path.join(process.env.OFFLINE_QA_PROFILE_ROOT, 'portable'), {
       executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH ?? chromium.executablePath(), offline: true, serviceWorkers: 'block',
       acceptDownloads: true, args: ['--mute-audio'],
@@ -193,7 +225,7 @@ export async function verifyPortableBackup({ assets, directory, signInOnline, or
     const scores = await event.collection('scores').get();
     assert.equal(scores.size, 20);
     assert.equal(scores.docs.filter(d => d.get('halfPoints') === 77).length, 1);
-    await writeFile(path.join(directory,'portable-proof.json'), JSON.stringify({ bytes: zip.length, status: 'PASS', network, files: [...files.keys()] }));
+    await writeFile(path.join(directory,'portable-proof.json'), JSON.stringify({ bytes: zip.length, status: 'PASS', network, offsets, videoBytes: extractedVideo.length, files: [...files.keys()] }));
   } finally {
     await browser.close(); await f.dispose(); await sdk.deleteApp(app);
   }

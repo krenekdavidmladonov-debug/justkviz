@@ -1,4 +1,6 @@
-import type { PortableBackup, PortableMedia } from '@filmovy-kviz/quiz-domain';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
+import { portableFileBytes, portablePartBytes, type PortableBackup, type PortableMedia } from '@filmovy-kviz/quiz-domain';
 import { getFirebaseAuth } from '../../services/firebase/auth';
 import { quizMediaEndpoint } from '../../services/firebase/mediaEndpoint';
 import template from './portable-player.html?raw';
@@ -64,7 +66,8 @@ export async function writeZip(stream: WritableStream<Bytes>, backup: PortableBa
       } catch {
         signal.throwIfAborted();
         if (getFirebaseAuth().currentUser?.uid !== actorId) throw new Error('Přihlášený uživatel se změnil.');
-        medium.missing = 'soubor není dostupný nebo má nepodporovaný formát';
+        medium.missing = medium.sha256 !== undefined ? 'soubor z Disku není dostupný nebo neprošel kontrolou integrity'
+          : 'soubor není dostupný nebo má nepodporovaný formát';
         continue;
       }
       // Reserve space for the HTML and directory even at the ZIP32 boundary.
@@ -110,6 +113,8 @@ async function downloadMedium(backup: PortableBackup, medium: PortableMedia, act
   const url = quizMediaEndpoint(), user = getFirebaseAuth().currentUser;
   if (!user || user.uid !== actorId) throw new Error();
   url.search = new URLSearchParams({ portable: backup.exportId, eventId: backup.eventId, index: String(medium.index) }).toString();
+  const hash = medium.sha256 === undefined ? undefined : sha256.create();
+  if (hash) url.searchParams.set('integrity', 'sha256');
   let offset = 0, total = 0, etag = '', extension = '';
   const stream = new ReadableStream<Bytes>({
     async pull(controller) {
@@ -119,10 +124,12 @@ async function downloadMedium(backup: PortableBackup, medium: PortableMedia, act
       const type = response.headers.get('Content-Type')?.split(';')[0] ?? '';
       const length = Number(response.headers.get('X-Total-Bytes')), tag = response.headers.get('ETag');
       if (!response.ok || !type.startsWith(medium.kind + '/') || !extensions[type] || !tag || !Number.isSafeInteger(length)
-        || length <= 0 || length > 300 * 1024 * 1024 || (offset && (etag !== tag || total !== length || extension !== extensions[type]))) throw new Error();
+        || length <= 0 || length > portableFileBytes || (medium.size !== undefined && length !== medium.size)
+        || (offset && (etag !== tag || total !== length || extension !== extensions[type]))) throw new Error();
       total = length; etag = tag; extension = extensions[type];
       const bytes = new Uint8Array(await response.arrayBuffer());
-      if (bytes.length !== Math.min(8 * 1024 * 1024, total - offset)) throw new Error();
+      if (bytes.length !== Math.min(portablePartBytes, total - offset)) throw new Error();
+      hash?.update(bytes);
       offset += bytes.length;
       controller.enqueue(bytes);
       report(offset);
@@ -131,6 +138,7 @@ async function downloadMedium(backup: PortableBackup, medium: PortableMedia, act
   });
   // Finish validating a single file before committing its local ZIP header.
   const blob = await new Response(stream).blob();
+  if (hash && bytesToHex(hash.digest()) !== medium.sha256) throw new Error();
   return { blob, extension };
 }
 

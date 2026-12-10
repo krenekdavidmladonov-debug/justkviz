@@ -1,3 +1,4 @@
+import { portableFileBytes, portablePartBytes } from '@filmovy-kviz/quiz-domain';
 import { lookup } from 'node:dns/promises';
 import { request } from 'node:https';
 import { createHash } from 'node:crypto';
@@ -5,8 +6,8 @@ import { imageSourceUrl, publicImageAddress, type ImageFetchTransport } from '..
 import { mediaSignature } from './model.js';
 
 // Leave headroom below the HTTP gateway response limit, even for long recordings.
-export const partBytes = 8 * 1024 * 1024;
-export const maxExternalBytes = 300 * 1024 * 1024;
+export const partBytes = portablePartBytes;
+export const maxExternalBytes = portableFileBytes;
 export interface MediaPart { bytes: Buffer; total: number; contentType: string; etag: string }
 const unavailable = () => new Error('MEDIA_UNAVAILABLE');
 

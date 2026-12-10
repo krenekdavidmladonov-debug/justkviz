@@ -2,9 +2,10 @@ import { randomBytes } from 'node:crypto';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { canHideInfoSlide, canonicalOfflineJson, eventScoringEpoch, normalizeShowPreferences, normalizeSlideDesign, offlineEventLimits,
-  parseQuizAsset, validOwnedMedia, youtubeVideoId, type OfflineMediaKind, type PortableBackup, type PortableMedia } from '@filmovy-kviz/quiz-domain';
+  parseQuizAsset, validOwnedMedia, validPortableDriveMedia, youtubeVideoId, type OfflineMediaKind, type PortableBackup, type PortableMedia } from '@filmovy-kviz/quiz-domain';
 import { freshIdentity, type AuthIdentity } from '../access/authorization.js';
-import { partBytes } from '../media/external.js';
+import { portableDriveHash } from '../drive/media-read.js';
+import { maxExternalBytes, partBytes } from '../media/external.js';
 import { loadSnapshotClipAssets } from '../media/snapshot-clip-store.js';
 import { resolveSnapshotClip } from '../media/snapshot-clips.js';
 import { imageSourceUrl } from '../drive/images.js';
@@ -12,11 +13,9 @@ import { offlineDigest } from './signing.js';
 import type { OfflineScope } from './activation.js';
 import { manifestFromSource, offlineRecord, readOfflineSource, storedDigest, type OfflineSource } from './source.js';
 
-// The private Drive client verifies hashes over a complete download, without Range.
-// Only admit a single part, both when preparing the index and when serving older exports.
 export function portableAssetDelivery(asset: Record<string, unknown>) {
   const drive = asset.drive !== undefined || asset.storageBackend === 'drive' || String(asset.generation).startsWith('drive:');
-  return { drive, missing: drive && Number(asset.size) > partBytes ? 'soubor je pro zálohu příliš velký' : undefined };
+  return { drive, missing: drive && Number(asset.size) > maxExternalBytes ? 'soubor je pro zálohu příliš velký' : undefined };
 }
 
 export function portablePin(asset: Record<string, unknown>) {
@@ -60,7 +59,7 @@ export function portableSlides(source: OfflineSource, clips: Awaited<ReturnType<
   const slides = source.slides.filter(s => !s.hidden || !canHideInfoSlide(s)).map(s => {
     const prompt: number[] = [], background: number[] = [], revealed: number[] = [];
     const original = raw.get(s.position)!;
-    const resolved = resolveSnapshotClip(source.quizId, original, clips);
+    const resolved = resolveSnapshotClip(source.quizId, original, clips, 'portable');
     const converted = resolved !== original;
     const image = (value: unknown, target: number[]) => add(value, 'image', s.position, target, target === revealed);
     image(s.backgroundImage, background);
@@ -80,7 +79,7 @@ export function portableSlides(source: OfflineSource, clips: Awaited<ReturnType<
         secret ? revealed : m.role === 'background' ? background : prompt, secret);
     }
     const answer = answerClipSource(original);
-    if (answer) add(resolveSnapshotClip(source.quizId, answer, clips).mediaSource, 'video', s.position, revealed, true);
+    if (answer) add(resolveSnapshotClip(source.quizId, answer, clips, 'portable').mediaSource, 'video', s.position, revealed, true);
     const backdrop = bySource.get(s.design?.backgroundImage || s.backgroundImage);
     const answerBackdrop = bySource.get(s.answerDesign?.backgroundImage ?? '');
     const logo = bySource.get(s.design?.logoImage ?? ''), answerLogo = bySource.get(s.answerDesign?.logoImage ?? '');
@@ -133,12 +132,17 @@ export async function preparePortable(eventId: string, expectedSnapshotId: strin
           || asset.status !== 'ready' || asset.kind !== item.kind) {
           item.missing = 'soubor není dostupný';
         } else {
-          const { missing } = portableAssetDelivery(asset);
+          const { drive, missing } = portableAssetDelivery(asset);
+          const valid = drive ? validPortableDriveMedia : validOwnedMedia;
           if (missing) item.missing = missing;
-          else if (!validOwnedMedia(asset.kind, asset.contentType, asset.size)) item.missing = 'soubor není dostupný';
+          else if (!valid(asset.kind, asset.contentType, asset.size)) item.missing = 'soubor není dostupný';
           else {
             item.size = Number(asset.size);
-            entry.pin = portablePin(asset);
+            if (drive && item.size > partBytes) {
+              try { item.sha256 = portableDriveHash(asset, source.quizId); }
+              catch { item.missing = 'soubor nemá platné ověření integrity'; }
+            }
+            if (!item.missing) entry.pin = portablePin(asset);
           }
         }
       } else if (youtubeVideoId(ref)) item.missing = 'YouTube bez převedeného souboru';
