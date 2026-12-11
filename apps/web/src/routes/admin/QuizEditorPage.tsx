@@ -1,3 +1,4 @@
+import { GuideLink } from '../../ui/GuideLink';
 import { AnswerLengthWarning } from '../../features/preflight/AnswerLengthMeasurement';
 import { canHideInfoSlide, questionRoundAtGap, resolveSlideDesign, resolveLegacySlideAppearance, type SlideDesign, type ResultTemplates, type PrintTemplate } from '@filmovy-kviz/quiz-domain';
 import { SlideDesignFields, legacySlideDesign } from '../../features/editor/SlideDesignFields';
@@ -933,6 +934,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
           {dirty && <span className="working-copy-count">Rozpracované položky: {new Set([...Object.keys(parked), ...(dirtySlide || dirtyRound ? [selectedKey] : []), ...(dirtyQuiz ? ['quiz'] : [])]).size}</span>}
           <button type="button" className="primary-button" disabled={editingDisabled || saving || uploading || !dirty} onClick={() => void saveAll()}>Uložit vše</button>
           <button type="button" ref={practiceButtonRef} className="secondary-button practice-button" disabled={dirty || saving || uploading || practiceSlides(quiz).length === 0} title={dirty ? 'Nejprve uložte rozepsané změny.' : undefined} onClick={() => setPracticing(true)}>Zkouška</button>
+          <GuideLink chapter="obsah" topic="Uložení a zkouška" />
           <details className="editor-more-actions" ref={actionsMenuRef} onKeyDown={event => {
             if (event.key === 'Escape') { event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); }
           }}>

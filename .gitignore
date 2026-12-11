@@ -40,3 +40,12 @@ Thumbs.db
 *.pem
 *.key
 functions/worker/
+
+# Private guide exports belong outside the public web root and Git.
+/apps/web/public/navody/*
+!/apps/web/public/navody/*.jpg
+/tools/guides/*.mp4
+/tools/guides/*.pdf
+/tools/guides/*.vtt
+/tools/guides/*.wav
+/tools/guides/*.txt

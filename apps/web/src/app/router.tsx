@@ -53,6 +53,7 @@ const sessionRoutes: RouteObject[] = [
         lazy: async () => ({ Component: (await import('../app/AdminShell')).AdminShell }),
         children: [
           { index: true, lazy: async () => ({ Component: (await import('../routes/admin/AdminPage')).AdminPage }) },
+          { path: 'navody', lazy: async () => ({ Component: (await import('../routes/admin/AdminGuidesPage')).AdminGuidesPage }) },
           { path: 'settings', lazy: async () => ({ Component: (await import('../routes/admin/AdminSettingsPage')).AdminSettingsPage }) },
           { path: 'users', lazy: lazyAdminRoute(() => import('../routes/admin/UsersAccessPage').then(module => module.UsersAccessPage), ['users.manage']) },
           { path: 'quizzes', lazy: lazyAdminRoute(() => import('../routes/admin/QuizLibraryPage').then(module => module.QuizLibraryPage), ['quiz.read']) },

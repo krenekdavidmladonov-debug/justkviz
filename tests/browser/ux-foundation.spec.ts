@@ -43,7 +43,7 @@ test('admin and focused moderator shell remain usable at desktop, tablet, and mo
   await expect(moderator).toHaveURL(/\/admin$/u);
 
   const adminNav = moderator.getByRole('navigation', { name: 'Administrace' });
-  await expect(adminNav.getByRole('link')).toHaveText(['Kvízy', 'Akce', 'Nastavení']);
+  await expect(adminNav.getByRole('link')).toHaveText(['Kvízy', 'Akce', 'Nastavení', 'Návody']);
   await expect(moderator.getByRole('heading', { name: 'Přehled' })).toBeVisible();
   await attachScreenshot(moderator, testInfo, 'admin-overview-1280x720');
 

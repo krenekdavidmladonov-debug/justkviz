@@ -1,3 +1,4 @@
+import { GuideLink } from '../../ui/GuideLink';
 import { useEffect, useRef, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { directMediaKind, originalYoutubeSource, parseQuizAsset, visibleSlidePosition } from '@filmovy-kviz/quiz-domain';
@@ -169,6 +170,7 @@ export function LiveModeratorView({
     >
       <header className="focused-live-header">
         {offlineScoring ?? <Link className="live-back-link" to={session.eventId ? `/admin/events/${encodeURIComponent(session.eventId)}` : `/admin/quizzes/${encodeURIComponent(session.quizId)}`}>← Zpět na detail</Link>}
+        {!offlineTools && <GuideLink chapter="moderovani" topic="Moderování" />}
         <div className="live-title-context">
           <span>{roundLabel}</span>
           <h1>{session.quizTitle}</h1>

@@ -72,7 +72,20 @@ test('normal UI: create, edit, two-window conflict, team, cancellation, archive,
   const page = await context.newPage(); let title = 'QA Správa akcí ' + randomUUID().slice(0, 8);
   let eventId, deletionRequest, cancelRequest, expectedTeams=2;
   page.on('request', request=>{if(request.method()!=='POST')return;if(request.url().endsWith('/deleteEvent')) deletionRequest=request.postDataJSON().data;if(request.url().endsWith('/cancelEvent'))cancelRequest=request.postDataJSON().data;});
-  async function menu(name) { if (name === 'Smazat akci' || name === 'Obnovit') { await page.locator('.event-quick-actions').getByRole('button',{name:name === 'Smazat akci' ? 'Smazat' : 'Obnovit',exact:true}).click();return; } if (!await page.locator('.event-actions summary').evaluate(summary => summary.parentElement.open)) await page.locator('.event-actions summary').click(); await page.locator('.event-actions').getByRole('button', { name, exact: true }).click(); }
+  async function menu(name) {
+    // The events list also has quick actions. Only interact with the loaded detail.
+    const detail = page.locator('.event-detail-page');
+    if (name === 'Smazat akci' || name === 'Obnovit') {
+      await detail.locator('.event-quick-actions').getByRole('button', {
+        name: name === 'Smazat akci' ? 'Smazat' : 'Obnovit', exact: true,
+      }).click();
+      return;
+    }
+    const actions = detail.locator('.event-actions');
+    const summary = actions.locator('summary');
+    if (!await summary.evaluate(element => element.parentElement.open)) await summary.click();
+    await actions.getByRole('button', { name, exact: true }).click();
+  }
   async function confirm(name) { const dialog = page.getByRole('dialog'); await expect(dialog.getByRole('button', { name, exact: true })).toBeEnabled(); await dialog.getByRole('button', { name, exact: true }).click(); await expect(dialog).toHaveCount(0); }
   try {
     await page.goto('/admin/login'); await page.getByLabel('E-mail', { exact: true }).fill(person.email); await page.getByLabel('Heslo', { exact: true }).fill(person.password); await page.getByRole('button', { name: 'Přihlásit se', exact: true }).click(); await expect(page).toHaveURL(/\/admin$/);
@@ -108,7 +121,12 @@ test('normal UI: create, edit, two-window conflict, team, cancellation, archive,
     await menu('Vrátit do přípravy'); await confirm('Vrátit do přípravy'); expect((await person.db.doc('events/' + eventId).get()).get('registrationPublished')).toBe(false); await menu('Zrušit akci'); await confirm('Zrušit akci');
     await menu('Archivovat'); await confirm('Archivovat'); await menu('Vrátit z archivu'); await confirm('Vrátit z archivu');
     await menu('Smazat akci'); await confirm('Smazat akci');
-    await page.goto('/admin/events'); await expect(page.getByRole('link', { name: new RegExp(title) })).toHaveCount(0); await page.getByRole('button', { name: /^Koš/ }).click();  await page.locator('.event-card-main').filter({ hasText: title }).click();
+    await page.goto('/admin/events');
+    await expect(page.getByRole('link', { name: new RegExp(title) })).toHaveCount(0);
+    await page.getByRole('button', { name: /^Koš/ }).click();
+    await page.locator('.event-card-main').filter({ hasText: title }).click();
+    await expect(page).toHaveURL(origin + '/admin/events/' + eventId);
+    await expect(page.locator('.event-detail-page .event-page-heading')).toContainText(title);
     await menu('Obnovit'); await confirm('Obnovit'); expect((await person.db.doc('events/' + eventId).get()).get('lifecycleStatus')).toBe('cancelled'); expect((await person.db.collection('events/' + eventId + '/registrations').get()).size).toBe(expectedTeams);
     await menu('Smazat akci'); await confirm('Smazat akci'); await menu('Trvale smazat'); const deletion = page.getByRole('dialog'); await deletion.getByLabel('Opište název akce').fill('jiná akce'); await deletion.getByLabel('Vaše současné heslo').fill(person.password); await expect(deletion.getByRole('button', { name: 'Trvale smazat', exact: true })).toBeDisabled(); await deletion.getByLabel('Opište název akce').fill(title); await expect(deletion.getByRole('button', { name: 'Trvale smazat', exact: true })).toBeEnabled();
     if (person.deletionFault) {

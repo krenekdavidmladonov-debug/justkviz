@@ -1,3 +1,4 @@
+import { GuideLink } from '../../ui/GuideLink';
 import { EventQuizChangeDialog } from '../../features/events/EventQuizChangeDialog';
 import { ResetEventScoresAction } from '../../features/events/ResetEventScoresAction';
 import { eventQuizMutationProblem, eventDisposition, eventOperational, pragueDateTime } from '@filmovy-kviz/quiz-domain';
@@ -256,6 +257,7 @@ function EventDetail({ eventId }: { eventId: string | undefined }) {
 
       {!hidden && can('event.export') && <section className="event-section" aria-labelledby="event-materials-title">
         <div className="event-section-heading"><div><p className="eyebrow">Dokumenty na večer</p><h2 id="event-materials-title">Tisk a materiály</h2></div>{locked && <span>Kvíz připraven</span>}</div>
+        <GuideLink chapter="materialy" topic="Tisk a materiály" />
         <p className="event-muted">Odpovědní archy pro týmy, bodovací tabulka a klíč správných odpovědí pro oprávněnou obsluhu.</p>
         <Link className="secondary-link" to={`/admin/events/${event.id}/print`}>Otevřít tisk a materiály</Link>
       </section>}
@@ -310,6 +312,7 @@ function EventDetail({ eventId }: { eventId: string | undefined }) {
       {changingQuiz && selectedQuizId && <EventQuizChangeDialog eventId={event.id} quizId={selectedQuizId} onClose={() => setChangingQuiz(false)} onSaved={async () => { await load(); setNotice('Kvíz pro akci byl aktualizován.'); }} />}
       <section className="event-section" id="event-quiz" data-testid="event-quiz-assignment">
         <div className="event-section-heading"><div><p className="eyebrow">Kvíz</p><h2>{locked ? 'Kvíz připraven' : 'Vybrat kvíz'}</h2></div>{locked && <span>Připravená verze {locked.quizRevision}</span>}</div>
+        <GuideLink chapter="verze" topic="Kvíz pro akci" />
         {locked && <div className="event-locked-quiz"><strong>{locked.quizTitle}</strong><span>{locked.roundCount} kol · {locked.questionCount} otázek</span><small>Hraje se připravená verze {locked.quizRevision}. Další úpravy v knihovně ji nezmění.</small>
           {sourceRevision !== undefined ? <p role="status">{sourceRevision > locked.quizRevision ? `V knihovně je novější verze ${sourceRevision}. Tato akce stále používá připravenou verzi ${locked.quizRevision}.` : 'Připravená verze odpovídá naposledy ověřené verzi v knihovně.'}</p> : <p>Novější změny v knihovně zatím nejsou ověřené.</p>}
           {canChooseQuiz && <button className="secondary-button" type="button" disabled={checkingLibrary} onClick={() => {

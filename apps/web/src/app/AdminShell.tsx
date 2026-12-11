@@ -8,16 +8,17 @@ import { Brand } from '../ui/Brand';
 import { EventNavigation } from '../features/events/EventNavigation';
 
 const navigation = [
-  { to: '/admin/quizzes', label: 'Kvízy', end: false },
-  { to: '/admin/events', label: 'Akce', end: false },
-  { to: '/admin/settings', label: 'Nastavení', end: false },
+  { to: '/admin/quizzes', label: 'Kvízy', permission: 'quiz.read', end: false },
+  { to: '/admin/events', label: 'Akce', permission: 'event.read', end: false },
+  { to: '/admin/settings', label: 'Nastavení', permission: null, end: false },
+  { to: '/admin/navody', label: 'Návody', permission: null, end: false },
 ] as const;
 
 function AdminNavigation() {
   const { can } = useAuth();
   return (
     <nav className="admin-navigation" aria-label="Administrace">
-      {navigation.filter(item => item.to === '/admin/settings' || (item.to === '/admin/quizzes' ? can('quiz.read') : can('event.read'))).map((item) => (
+      {navigation.filter(item => !item.permission || can(item.permission)).map((item) => (
         <NavLink
           key={item.to}
           to={item.to}
@@ -76,7 +77,7 @@ export function AdminShell() {
           </NavLink>
           <span className="admin-environment-label" title={environmentTitle}>V2</span>
         </div>
-        <details className="admin-nav-disclosure">
+        <details key={pathname} className="admin-nav-disclosure">
           <summary aria-label="Otevřít navigaci administrace">Menu</summary>
           <div className="admin-mobile-menu">
             <AdminNavigation />

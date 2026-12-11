@@ -1,3 +1,4 @@
+import { GuideLink } from '../../ui/GuideLink';
 import { useEffect, useRef, useState } from 'react';
 import { httpsCallable } from 'firebase/functions';
 import type { OfflineSyncConflict, OfflineSyncPreview, OfflineSyncResolution, Permission, PortableBackup } from '@filmovy-kviz/quiz-domain';
@@ -69,6 +70,7 @@ export function OfflinePreparationLink({ eventId, snapshotId, actorId, can }: {
   const pending = preview?.conflicts.filter(c => c.teamId && c.roundId) ?? [];
   return <section className="event-section">
     <h2>Kvíz bez připojení</h2>
+    <GuideLink chapter="offline" topic="Kvíz bez připojení" />
     {mode !== 'recovery' && <>
       <p>ZIP otevřete i na jiném notebooku. Obsahuje správné odpovědi bez hesla. Uschovejte ho v soukromí.</p>
       <button className="primary-button" disabled={busy} onClick={() => void run(prepare)}>Stáhnout offline zálohu</button>
