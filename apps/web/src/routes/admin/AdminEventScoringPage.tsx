@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { GuideLink } from '../../ui/GuideLink';
 import { Link, useBlocker, useParams } from 'react-router-dom';
 import { loadRounds, watchRoster, watchScores, watchScoringEvent } from '../../features/scoring/api';
 import { emptyScore, type Score, type ScoreRound } from '../../features/scoring/model';
@@ -67,7 +68,7 @@ function AdminEventScoringEvent({ eventId }: { readonly eventId: string }) {
   const scoringReset = scoringEpoch !== null && scoringEpoch !== liveScoringEpoch;
   return <article className="event-detail-page">
     <Link className="back-link" to={'/admin/events/' + eventId}>← Zpět na detail akce</Link>
-    <header className="event-page-heading"><div><p className="eyebrow">Interní zápis</p><h1>Bodování</h1><p className="event-muted">{title}</p><p className="lead">Vyberte kolo, zapište body všem týmům a uložte celé kolo.</p></div></header>
+    <header className="event-page-heading"><div><p className="eyebrow">Interní zápis</p><h1>Bodování</h1><GuideLink chapter="body" topic="Body a výsledky" /><p className="event-muted">{title}</p><p className="lead">Vyberte kolo, zapište body všem týmům a uložte celé kolo.</p></div></header>
     {!eventLoaded && !error && <p>Načítám bodování akce…</p>}
     {error && <p role="alert" className="round-editor-error">{error}</p>}
     {eventLoaded && !allowed && <p role="status">V tomto stavu akce nelze zapisovat body.</p>}

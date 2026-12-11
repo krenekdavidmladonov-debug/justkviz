@@ -1,3 +1,4 @@
+import { videos } from '../../apps/web/src/routes/admin/guides/guideContent';
 import { readFileSync } from 'node:fs';
 import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
 import { collection, doc, getDoc, getDocs, setDoc, updateDoc, Timestamp, query, where, documentId } from 'firebase/firestore';
@@ -36,6 +37,39 @@ beforeEach(async () => {
     await setDoc(doc(db, 'memberships/owner'), member('owner', { role: 'owner', permissions: [...permissions], quizzes: { mode: 'all', ids: [] }, events: { mode: 'all', ids: [] } }));
   });
 });
+test('only current verified staff with content access can read training videos, captions and manual', async () => {
+  const files = videos.flatMap(v => ['navody/' + v.id + '.mp4', 'navody/' + v.id + '.vtt']);
+  files.push('navody/justkviz-prirucka.pdf');
+  const representatives = [files[0]!, files[1]!, files.at(-1)!];
+  const other = ['navody/other.mp4', 'navody/other.vtt', 'navody/other.pdf', 'guides/justkviz-ovladani.mp4'];
+  const content = new Uint8Array([0, 1, 2]);
+  await env.withSecurityRulesDisabled(async context => {
+    for (const name of [...files, ...other]) await uploadBytes(ref(context.storage(), name), content);
+    await setDoc(doc(context.firestore(), 'memberships/empty'), member('empty', { permissions: [] }));
+    await setDoc(doc(context.firestore(), 'memberships/stale'), member('stale', { sessionValidAfter: 1000 }));
+    await setDoc(doc(context.firestore(), 'memberships/events'), member('events', { permissions: ['event.read'] }));
+  });
+  const staff = client('creator').storage();
+  for (const name of files) {
+    await assertSucceeds(getBytes(ref(staff, name)));
+    await assertFails(getBytes(ref(env.unauthenticatedContext().storage(), name)));
+  }
+  const events = client('events').storage();
+  for (const file of representatives) {
+    await assertSucceeds(getBytes(ref(events, file)));
+    await assertFails(uploadBytes(ref(staff, file), content));
+  }
+  for (const context of [env.unauthenticatedContext(), client('unknown', { role: 'admin' }),
+    client('creator', { email_verified: false }), client('empty'), client('stale')]) {
+    const storage = context.storage();
+    for (const file of representatives) await assertFails(getBytes(ref(storage, file)));
+  }
+  await assertFails(listAll(ref(staff, 'navody')));
+  for (const name of other) await assertFails(getBytes(ref(staff, name)));
+  await env.withSecurityRulesDisabled(context => updateDoc(doc(context.firestore(), 'memberships/creator'), { status: 'suspended' }));
+  for (const file of representatives) await assertFails(getBytes(ref(staff, file)));
+});
+
 test('legacy claims and self-created identities cannot read or write private data', async () => {
   for (const uid of ['legacy-admin', 'new-user']) {
     const db = client(uid, { role: 'admin' }).firestore();

@@ -1,3 +1,4 @@
+import { GuideLink } from '../../ui/GuideLink';
 import { useEffect, useRef, useState } from 'react';
 import { getFirebaseAppContext } from '../../services/firebase/app';
 import { refereeCall, type Access } from './api';
@@ -65,7 +66,8 @@ export function RefereeAccessPanel({ eventId, canIssue, startsAt, timeZone }: { 
     try { await navigator.clipboard.writeText(issued.url); setNotice('Soukromý odkaz zkopírován. Předejte jej pouze tomuto rozhodčímu.'); }
     catch { linkField.current?.focus(); linkField.current?.select(); setNotice('Označený soukromý odkaz zkopírujte ručně (Ctrl+C nebo nabídka Kopírovat).'); }
   }
-  return <section className="event-section" aria-label="Přístupy rozhodčích"><h2>Přístupy rozhodčích</h2><p>Kolegovi vydejte vlastní soukromý odkaz nebo QR. Otevře bodování této akce bez přihlášení.</p>
+  return <section className="event-section" aria-label="Přístupy rozhodčích"><h2>Přístupy rozhodčích</h2>
+    <GuideLink chapter="materialy" topic="Přístupy rozhodčích" /><p>Kolegovi vydejte vlastní soukromý odkaz nebo QR. Otevře bodování této akce bez přihlášení.</p>
     <p>Pro kontrolu papírových archů mu předejte také klíč správných odpovědí z části Tisk a materiály. Odkaz rozhodčího obsahuje pouze týmy a body. Rozhodčí ukládá součet za kolo pro každý tým; výsledky na projektoru zveřejňuje moderátor.</p>
     {!canIssue && <p>Vydání a obnovení přístupu vyžaduje také oprávnění Zapisovat skóre.</p>}
     <div className="score-fields"><label className="form-field"><span>Označení rozhodčího</span><input maxLength={80} value={name} disabled={!canIssue || pending || !!issuance.current} onChange={e => setName(e.target.value)} /></label><label className="form-field"><span>Platnost přístupu rozhodčího do</span><input name="refereeExpiresAt" type="datetime-local" value={expires} disabled={!canIssue || pending || !!issuance.current} onChange={e => setExpires(e.target.value)} /></label></div>

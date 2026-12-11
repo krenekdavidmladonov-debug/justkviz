@@ -97,9 +97,9 @@ export async function writeZip(stream: WritableStream<Bytes>, backup: PortableBa
       '4. Pokud médium nehraje, vyberte složku zálohy, zkontrolujte hlasitost a ovladače přehrávání.',
       '5. V nabídce Týmy a bodování vyberte kolo a zvolte Uložit body celého kola. Body zůstanou v tomto profilu na stejném místě.',
       'Po každém kole zvolte Uložit výsledky a uschovejte soubor JSON.',
-      'Průběžné výsledky nejprve zkontrolujte a potvrďte tlačítkem Ukázat sálu. Pro finále zvolte Přejít na otázku → Finální výsledky.',
+      'Průběžné výsledky nejprve zkontrolujte a potvrďte tlačítkem Ukázat sálu. Do finále pokračujte tlačítkem Další → přes poslední snímky.',
       'Po odhalení všech míst přepínejte stránky konečného pořadí tlačítkem Další strana výsledků.',
-      '6. Po připojení nahrajte poslední JSON v detailu akce, zkontrolujte rozdíly a potvrďte dokončení.',
+      '6. Až po dohrání a návratu připojení nahrajte poslední JSON v detailu akce. Zkontrolujte rozdíly. Tlačítko Potvrdit výsledky a dokončit akci rovnou ukončí celý večer.',
       ...(backup.scores.length > 200 ? ['Více než 200 výsledků týmů v kolech nelze automaticky importovat.'] : []),
       '', ...warnings(backup),
     ].join('\r\n')]));

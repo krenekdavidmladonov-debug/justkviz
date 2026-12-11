@@ -22,6 +22,20 @@ service firebase.storage {
           || (part == 'upload' && upload().kind == 'video' && request.resource.size <= 26214400 && request.resource.contentType == 'video/mp4'));
       allow get, list, update, delete: if false;
     }
+    // Shared staff tutorial, independent of any individual quiz or event.
+    // Upload without bearer tokens. No browser uploads or listing.
+    match /navody/{file} {
+      function staff() { return firestore.get(/databases/(default)/documents/memberships/$(request.auth.uid)).data; }
+      allow get: if file in [
+        '01-obsah.mp4', '02-akce.mp4', '03-verze.mp4', '04-priprava.mp4',
+        '05-moderovani.mp4', '06-body.mp4', '07-offline.mp4',
+        '01-obsah.vtt', '02-akce.vtt', '03-verze.vtt', '04-priprava.vtt',
+        '05-moderovani.vtt', '06-body.vtt', '07-offline.vtt', 'justkviz-prirucka.pdf'
+      ] && request.auth != null && request.auth.token.email_verified == true
+        && staff().uid == request.auth.uid && staff().status == 'active'
+        && request.auth.token.auth_time > staff().sessionValidAfter
+        && staff().permissions.hasAny(['event.read', 'quiz.read']);
+    }
     match /{path=**} { allow read, write: if false; }
   }
 }

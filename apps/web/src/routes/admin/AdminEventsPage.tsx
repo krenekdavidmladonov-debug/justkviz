@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { GuideLink } from '../../ui/GuideLink';
 import { Link } from 'react-router-dom';
 
 import { useAuth } from '../../auth/AuthProvider';
@@ -49,7 +50,7 @@ export function AdminEventsPage() {
   return (
     <section className="event-library">
       <header className="section-heading">
-        <div><p className="eyebrow">Administrace</p><h1>Akce</h1><p className="lead">Termíny, kapacity a připravené verze kvízů.</p></div>
+        <div><p className="eyebrow">Administrace</p><h1>Akce</h1><GuideLink chapter="akce" topic="Akce a registrace" /><p className="lead">Termíny, kapacity a připravené verze kvízů.</p></div>
         {can('event.create') && <Link className="primary-button" to="/admin/events/new">Vytvořit akci</Link>}
       </header>
       {notice && <p role="status" className="event-notice">{notice}</p>}

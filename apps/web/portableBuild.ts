@@ -14,6 +14,8 @@ export function portableBuild(): Plugin {
       const template = await readFile(id.split('?')[0], 'utf8');
       const output = await build({
         root, configFile: false, envFile: false, publicDir: false, logLevel: 'warn',
+        // The standalone player always ships the production React runtime, even from the dev server.
+        esbuild: { jsxDev: false },
         define: { 'process.env.NODE_ENV': '"production"' },
         build: {
           write: false, cssCodeSplit: false, assetsInlineLimit: () => true,
