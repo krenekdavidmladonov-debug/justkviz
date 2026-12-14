@@ -66,9 +66,10 @@ export function RefereeAccessPanel({ eventId, canIssue, startsAt, timeZone }: { 
     try { await navigator.clipboard.writeText(issued.url); setNotice('Soukromý odkaz zkopírován. Předejte jej pouze tomuto rozhodčímu.'); }
     catch { linkField.current?.focus(); linkField.current?.select(); setNotice('Označený soukromý odkaz zkopírujte ručně (Ctrl+C nebo nabídka Kopírovat).'); }
   }
-  return <section className="event-section" aria-label="Přístupy rozhodčích"><h2>Přístupy rozhodčích</h2>
-    <GuideLink chapter="materialy" topic="Přístupy rozhodčích" /><p>Kolegovi vydejte vlastní soukromý odkaz nebo QR. Otevře bodování této akce bez přihlášení.</p>
-    <p>Pro kontrolu papírových archů mu předejte také klíč správných odpovědí z části Tisk a materiály. Odkaz rozhodčího obsahuje pouze týmy a body. Rozhodčí ukládá součet za kolo pro každý tým; výsledky na projektoru zveřejňuje moderátor.</p>
+  return <section className="event-section" aria-label="Přístupy rozhodčích">
+    <div className="event-section-heading"><h2>Přístupy rozhodčích</h2><GuideLink chapter="materialy" topic="Přístupy rozhodčích" /></div>
+    <p>Soukromý odkaz nebo QR otevře rozhodčímu týmy a body bez přihlášení.</p>
+    <p className="event-muted">Rozhodčí zadává součet za kolo, výsledky na projektoru zveřejňuje moderátor. Pro kontrolu archů vytiskněte zvlášť klíč správných odpovědí v části Tisk a materiály.</p>
     {!canIssue && <p>Vydání a obnovení přístupu vyžaduje také oprávnění Zapisovat skóre.</p>}
     <div className="score-fields"><label className="form-field"><span>Označení rozhodčího</span><input maxLength={80} value={name} disabled={!canIssue || pending || !!issuance.current} onChange={e => setName(e.target.value)} /></label><label className="form-field"><span>Platnost přístupu rozhodčího do</span><input name="refereeExpiresAt" type="datetime-local" value={expires} disabled={!canIssue || pending || !!issuance.current} onChange={e => setExpires(e.target.value)} /></label></div>
     <div className="team-tool-actions"><button type="button" className="primary-button" disabled={!canIssue || pending || !name.trim()} onClick={() => void perform('issue')}>Vydat přístup rozhodčího</button><button type="button" className="secondary-button" disabled={pending} onClick={() => void load().catch(() => setNotice('Seznam nelze načíst.'))}>Obnovit seznam přístupů</button></div>

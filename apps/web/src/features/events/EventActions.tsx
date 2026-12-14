@@ -8,6 +8,7 @@ import { useAuth } from '../../auth/AuthProvider';
 import { getFirebaseServices } from '../../services/firebase/client';
 import { privateRead } from '../access/api';
 import { eventActionError } from './eventApi';
+import { eventDateLabel, lifecycleLabels } from './eventPresentation';
 import { getEvent } from './eventRepository';
 import type { EventMutationResponse, EventRecord } from './types';
 import './eventManagement.css';
@@ -15,8 +16,6 @@ import './eventManagement.css';
 const inventoryLabels: Record<string, string> = { registrations: 'Týmy', registrationNames: 'Rezervace názvů týmů', registrationOperations: 'Potvrzení registračních změn', scores: 'Skóre', scoreHistory: 'Historie skóre', scoreOperations: 'Potvrzení bodování', refereeAccess: 'Odkazy rozhodčích', emailIntents: 'Dřívější zprávy', emailSecrets: 'Chráněné odkazy zpráv', emailCampaigns: 'Dřívější rozesílky', eventOperations: 'Potvrzení změn akce', sessionChildren: 'Historie publikovaných výsledků', snapshotChildren: 'Podklady připravených kvízů', retainedSharedSnapshots: 'Sdílené připravené kvízy (zachováme)' };
 type Action = EventManagementAction | 'delete';
 const labels: Record<Action, string> = { complete: 'Ukončit akci', cancel: 'Zrušit akci', prepare: 'Vrátit do přípravy', archive: 'Archivovat', unarchive: 'Vrátit z archivu', trash: 'Smazat akci', restore: 'Obnovit', delete: 'Trvale smazat' };
-export const eventDate = (date: Date) => new Intl.DateTimeFormat('cs-CZ', { timeZone: 'Europe/Prague', dateStyle: 'medium', timeStyle: 'short' }).format(date);
-export const lifecycleLabels = { draft: 'Koncept', scheduled: 'Naplánováno', ready: 'Připraveno', live: 'Probíhá', finalizing: 'Uzavírání', completed: 'Dokončeno', cancelled: 'Zrušeno', archived: 'Archivováno' };
 interface Inventory { counts: Record<string, number>; sessions: number; ownedSnapshots: number; storageObjects: number; progress: { state: string; deletedCount: number; phase: number; totalPhases: number; error: string | null; retainedSnapshots: number } | null }
 type Changed = (message: string, deleted?: boolean, updated?: EventRecord) => void | Promise<void>;
 export function EventActions({ event, onChanged, showWarmup = false }: { event: EventRecord; onChanged: Changed; showWarmup?: boolean }) {
@@ -129,7 +128,7 @@ function ActionDialog({ event: initial, action, onClose, onChanged }: { event: E
     <div className="team-tool-actions"><button type="button" autoFocus className="secondary-button" disabled={pending} onClick={onClose}>Zrušit</button><button type="button" className={action === 'trash' ? 'danger-button' : 'primary-button'} disabled={pending || blocked} aria-busy={pending} onClick={() => void submit()}>{pending ? action === 'trash' ? 'Přesouvám do koše…' : 'Obnovuji…' : labels[action]}</button></div>
   </dialog>;
   return <dialog className="team-tool-dialog event-management-dialog" ref={dialog} aria-labelledby="event-action-title" onCancel={e => { e.preventDefault(); if (!busy.current) onClose(); }}>
-    <h2 id="event-action-title">{labels[action]}</h2><p><strong>{event.title}</strong><br />{eventDate(event.startsAt)} · {lifecycleLabels[event.lifecycleStatus]}</p>
+    <h2 id="event-action-title">{labels[action]}</h2><p><strong>{event.title}</strong><br />{eventDateLabel({ startsAt: event.startsAt })} · {lifecycleLabels[event.lifecycleStatus]}</p>
     {action === 'delete' && (inventory ? <p>{inventory.counts.registrations ?? 0} týmových registrací · {inventory.counts.scores ?? 0} záznamů skóre · {inventory.counts.scoreHistory ?? 0} změn skóre · {inventory.sessions} relací</p> : <p>Ověřuji skutečný rozsah dat…</p>)}
     <p>Kvíz „{event.quizAssignment?.quizTitle ?? 'nepřiřazen'}“ a sdílená média v knihovně zůstanou zachované.</p>
     {action === 'cancel' && <p>Registrace, bodování a další provozní zápisy se zastaví. Týmy, připravené kvízy a výsledky zůstanou zachované. Účastníci neobdrží automatický e-mail.</p>}

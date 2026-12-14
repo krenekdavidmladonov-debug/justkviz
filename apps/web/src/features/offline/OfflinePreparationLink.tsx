@@ -6,7 +6,6 @@ import { getFirebaseServices } from '../../services/firebase/client';
 import { currentOfflineMode, offlinePreparationPermissions } from './offlineAvailability';
 import { commitOfflineSynchronization, previewOfflineSynchronization } from './offlineOnline';
 import { readResults } from './portableResults';
-import { saveZip, warnings } from './portableZip';
 
 type Sheet = Awaited<ReturnType<typeof readResults>>;
 type Cell = OfflineSyncConflict & { team?: string; round?: string };
@@ -19,6 +18,7 @@ export function OfflinePreparationLink({ eventId, snapshotId, actorId, can }: {
   eventId: string; snapshotId: string; actorId: string; can: (permission: Permission) => boolean;
 }) {
   const mode = currentOfflineMode();
+  const [zip, setZip] = useState<typeof import('./portableZip')>();
   const [backup, setBackup] = useState<PortableBackup>();
   const [busy, setBusy] = useState(false), [message, setMessage] = useState('');
   const [bytes, setBytes] = useState<number>();
@@ -39,15 +39,21 @@ export function OfflinePreparationLink({ eventId, snapshotId, actorId, can }: {
   }
   async function prepare() {
     setBackup(undefined);
-    const prepare = httpsCallable<unknown, PortableBackup>(getFirebaseServices().functions, 'prepareOfflineEvent', { timeout: 120000 });
-    const { data } = await prepare({ format: 'zip', eventId, expectedSnapshotId: snapshotId, expectedActorId: actorId });
+    const request = httpsCallable<unknown, PortableBackup>(getFirebaseServices().functions, 'prepareOfflineEvent', { timeout: 120000 });
+    // Load the standalone player during preparation so Save can open the picker on the click.
+    const [writer, { data }] = await Promise.all([
+      import('./portableZip').catch(() => { throw new Error('Offline přehrávač se nepodařilo načíst. Obnovte stránku a zkuste to znovu.'); }),
+      request({ format: 'zip', eventId, expectedSnapshotId: snapshotId, expectedActorId: actorId }),
+    ]);
+    setZip(writer);
     setBackup(data);
   }
   async function download() {
-    const copy = structuredClone(backup!);
+    if (!zip || !backup) return;
+    const copy = structuredClone(backup);
     controller.current = new AbortController();
     setBytes(0);
-    const size = await saveZip(copy, actorId, controller.current.signal, setBytes, () => {
+    const size = await zip.saveZip(copy, actorId, controller.current.signal, setBytes, () => {
       setBackup({ ...copy, media: structuredClone(copy.media) });
     });
     setBackup(copy);
@@ -69,18 +75,17 @@ export function OfflinePreparationLink({ eventId, snapshotId, actorId, can }: {
   const missing = backup?.media.filter(m => m.missing).length ?? 0;
   const pending = preview?.conflicts.filter(c => c.teamId && c.roundId) ?? [];
   return <section className="event-section">
-    <h2>Kvíz bez připojení</h2>
-    <GuideLink chapter="offline" topic="Kvíz bez připojení" />
+    <div className="event-section-heading"><h2>Kvíz bez připojení</h2><GuideLink chapter="offline" topic="Kvíz bez připojení" /></div>
     {mode !== 'recovery' && <>
       <p>ZIP otevřete i na jiném notebooku. Obsahuje správné odpovědi bez hesla. Uschovejte ho v soukromí.</p>
       <button className="primary-button" disabled={busy} onClick={() => void run(prepare)}>Stáhnout offline zálohu</button>
-      {backup && <div>
+      {backup && zip && <div>
         <p>Záloha obsahuje stav k {new Date(backup.issuedAt).toLocaleString('cs-CZ')}.</p>
         <p>Média v záloze: {backup.media.length - missing} · Chybí: {missing} · Odhad velikosti: {mb(backup.media.reduce((sum,m) => sum + (m.size ?? 0), 0))}
           {backup.media.some(m => !m.size && !m.missing) && ' + externí média (velikost se ověří při stahování)'}</p>
         {backup.scores.length > 200 && <p role="alert">Zálohu lze přehrát a bodovat. Pro více než 200 výsledků týmů v kolech není dostupný automatický import.</p>}
         {!backup.teams.length && <p>Zatím nejsou potvrzené týmy. Záloha bude sloužit jen k promítání.</p>}
-        <ul aria-label="Chybějící média podle snímků">{warnings(backup).map((warning,i) => <li key={i}>{warning}</li>)}</ul>
+        <ul aria-label="Chybějící média podle snímků">{zip.warnings(backup).map((warning,i) => <li key={i}>{warning}</li>)}</ul>
         <button className="secondary-button" disabled={busy} onClick={() => void run(download)}>Uložit ZIP</button>
         {bytes !== undefined && <><span role="status"> Stahuji · {mb(bytes)} </span>
           <button className="secondary-button" onClick={() => controller.current?.abort()}>Zrušit stažení</button></>}

@@ -76,7 +76,7 @@ export const chapters = [
     id: 'verze', letter: 'C', title: 'Zamknutí kvízu pro akci', when: 'Den předem nebo ráno',
     intro: 'Chybí Otevřít moderování akce? V detailu akce nejdřív zamkněte verzi. Oprava v knihovně se do už připraveného večera sama nepřenese.',
     steps: [
-      step('Akce → vybraný večer', 'Dokončit přípravu', 'Přeskočíte dolů do části Kvíz. Zatím se nic nezamklo.'),
+      step('Akce → vybraný večer', 'Dokončit přípravu', 'Otevře se výběr kvízu. Zatím se nic nezamklo.'),
       step('Kvíz → Vybrat kvíz', 'Kvíz', 'Vyberte název z knihovny. Uvidíte počet kol a otázek.'),
       step('Kvíz → volitelně', 'Dobrovolná kontrola kvízu', 'Zobrazí se doporučení. Kontrola přípravu neblokuje.'),
       step('Kvíz', 'Připravit ke hraní', 'Stav se změní na Připraveno. Uvidíte číslo verze a s právem moderovat i Otevřít moderování akce.'),

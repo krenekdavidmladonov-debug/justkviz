@@ -1,3 +1,4 @@
+import { useEventClock } from '../../features/events/useEventClock';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLoaderData, useLocation, useParams } from 'react-router-dom';
 
@@ -33,7 +34,7 @@ function PublicEventRegistration({ eventId, initial }: { readonly eventId: strin
   const [created, setCreated] = useState<RegistrationMutationResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(false);
-  const [now, setNow] = useState(Date.now);
+  const [now] = useEventClock();
   const inFlight = useRef(false);
   const loadVersion = useRef(0);
   const requestKey = useRef<string | undefined>(undefined);
@@ -58,7 +59,6 @@ function PublicEventRegistration({ eventId, initial }: { readonly eventId: strin
     finally { if (version === loadVersion.current) setLoading(false); }
   }, [eventId]);
   useEffect(() => { void load(initial); return () => { loadVersion.current++; }; }, [load, initial]);
-  useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 15000); return () => window.clearInterval(timer); }, []);
 
   useEffect(() => {
     if (!event) return;

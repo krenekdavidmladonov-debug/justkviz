@@ -23,7 +23,7 @@ vi.mock('../apps/web/src/features/quizzes/quizRepository', () => ({ listQuizzes:
 vi.mock('../apps/web/src/features/editor/editorRepository', () => ({ getEditorQuiz: vi.fn() }));
 vi.mock('../apps/web/src/features/events/eventApi', () => ({ eventActionError: () => 'Chyba', lockEventQuiz: vi.fn(), updateEvent: vi.fn() }));
 vi.mock('../apps/web/src/features/events/registrationApi', () => ({ setEventPublication: vi.fn() }));
-vi.mock('../apps/web/src/features/events/EventActions', () => ({ EventActions: eventActions, lifecycleLabels: {} }));
+vi.mock('../apps/web/src/features/events/EventActions', () => ({ EventActions: eventActions }));
 vi.mock('../apps/web/src/features/leaderboard/EventLiveButton', () => ({ EventLiveButton: () => null }));
 vi.mock('../apps/web/src/features/referee/RefereeAccessPanel', () => ({ RefereeAccessPanel: () => null }));
 vi.mock('../apps/web/src/features/events/ManualTeamDialog', () => ({ ManualTeamDialog: () => null }));
@@ -54,6 +54,14 @@ async function render() {
   ], { initialEntries: ['/admin/events/' + record().id] });
   await act(async () => root.render(<RouterProvider router={router} />)); return router;
 }
+it('keeps the quiz picker immediately after the evening summary and links to it', async () => {
+  vi.mocked(getEvent).mockResolvedValue(record({ quizAssignment: undefined }));
+  await render();
+  const summary = host.querySelector('.event-evening-summary')!;
+  expect(summary.querySelector('a[href="#event-quiz"]')).not.toBeNull();
+  expect(summary.nextElementSibling?.id).toBe('event-quiz');
+  expect(summary.nextElementSibling?.querySelector('select')).not.toBeNull();
+});
 it.each([false, true])('updates registration summary and sharing immediately after opening, full=%s', async full => {
   vi.useFakeTimers(); vi.setSystemTime(new Date('2030-10-01T10:00:00Z'));
   vi.mocked(getEvent).mockResolvedValue(record({ acceptedTeams: full ? 20 : 0 }));

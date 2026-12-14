@@ -1,4 +1,4 @@
-import { eventCapacity, eventDateLabel, registrationPresentation } from '../../features/events/eventPresentation';
+import { eventCapacity, eventDateLabel, eventDay, eventMonth, registrationPresentation } from '../../features/events/eventPresentation';
 import type { PublicEventRecord } from '../../features/events/types';
 import { eventPriceLabel } from '../../features/events/eventPricing';
 
@@ -9,14 +9,8 @@ export function EventPrice({ event }: { event: PublicEventRecord }) {
 
 export function EventDateTile({ event }: { event: PublicEventRecord }) {
   if (!Number.isFinite(event.startsAt.getTime())) return <div className="event-date-tile" aria-hidden="true"><strong>?</strong><span>termín</span></div>;
-  let day: string, month: string;
-  try {
-    day = new Intl.DateTimeFormat('cs-CZ', { day: 'numeric', timeZone: event.timeZone }).format(event.startsAt);
-    month = new Intl.DateTimeFormat('cs-CZ', { month: 'short', timeZone: event.timeZone }).format(event.startsAt);
-  } catch {
-    day = new Intl.DateTimeFormat('cs-CZ', { day: 'numeric', timeZone: 'Europe/Prague' }).format(event.startsAt);
-    month = new Intl.DateTimeFormat('cs-CZ', { month: 'short', timeZone: 'Europe/Prague' }).format(event.startsAt);
-  }
+  const day = eventDay(event.timeZone).format(event.startsAt);
+  const month = eventMonth(event.timeZone).format(event.startsAt);
   return <div className="event-date-tile" aria-hidden="true"><strong>{day.replace('.', '')}</strong><span>{month}</span></div>;
 }
 
