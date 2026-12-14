@@ -1,6 +1,6 @@
 import { GuideLink } from '../../ui/GuideLink';
 import { AnswerLengthWarning } from '../../features/preflight/AnswerLengthMeasurement';
-import { canHideInfoSlide, questionRoundAtGap, resolveSlideDesign, resolveLegacySlideAppearance, type SlideDesign, type ResultTemplates, type PrintTemplate } from '@filmovy-kviz/quiz-domain';
+import { canHideInfoSlide, questionRoundAtGap, resolveSlideDesign, resolveLegacySlideAppearance, type ResultTemplate } from '@filmovy-kviz/quiz-domain';
 import { SlideDesignFields, legacySlideDesign } from '../../features/editor/SlideDesignFields';
 import { ResultTemplatePreview } from '../../features/editor/ResultTemplatePreview';
 import { PrintTemplateFields } from '../../features/print/PrintTemplateFields';
@@ -238,21 +238,24 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
   }, [practicing]);
   const [selectedKey, setSelectedKey] = useState('quiz');
   const [draft, setDraft] = useState<EditorSlide | null>(null);
-  const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
-  const [appearance, setAppearance] = useState<import('@filmovy-kviz/quiz-domain').EditorAppearance>(initialAppearance);
   const [roundTitle, setRoundTitle] = useState('');
-  const [defaultDesign, setDefaultDesign] = useState<SlideDesign>({});
-  const [resultTemplates, setResultTemplates] = useState<ResultTemplates>({});
-  const [printTemplate, setPrintTemplate] = useState<PrintTemplate>({});
+  const [settings, setSettings] = useState<PendingMetadata>({
+    title: '', description: '', appearance: initialAppearance, defaultDesign: {}, resultTemplates: {}, printTemplate: {},
+  });
+  const { title, description, appearance, defaultDesign = {}, resultTemplates = {}, printTemplate = {} } = settings;
   const [dirtySlide, setDirtySlide] = useState(false);
   const [dirtyQuiz, setDirtyQuiz] = useState(false);
+  function changeSettings(patch: Partial<PendingMetadata>) {
+    setSettings(current => ({ ...current, ...patch }));
+    setDirtyQuiz(true);
+  }
   const [dirtyRound, setDirtyRound] = useState(false);
   const [parked, setParkedState] = useState<EditorEntries>({});
   const parkedRef = useRef<EditorEntries>({});
   const setParked = useCallback((entries: EditorEntries) => {
     const previous = parkedRef.current;
-    if (Object.keys(previous).length === Object.keys(entries).length && Object.keys(entries).every(key => previous[key] === entries[key])) return;
+    const keys = Object.keys(entries);
+    if (Object.keys(previous).length === keys.length && keys.every(key => previous[key] === entries[key])) return;
     parkedRef.current = entries; setParkedState(entries);
   }, []);
   const savePending = useRef(false);
@@ -307,16 +310,14 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
   const semantic = useMemo(() => quiz === null ? null : buildSemanticQuizModel(quiz), [quiz]);
   const selectedRoundForDraft = semantic === null ? undefined : roundForSelection(selectedKey, semantic)
     ?? (selectedKey === 'draft' ? semantic.rounds.find((round) => round.id === draft?.roundId) : undefined);
-  const driveWorkingCopy = useRef({ quiz, draft, dirtySlide, dirtyRound, dirtyQuiz, selectedKey, roundTitle, pendingCreate,
-    roundId: selectedRoundForDraft?.id, metadata: { title, description, appearance, defaultDesign, resultTemplates, printTemplate } });
-  driveWorkingCopy.current = { quiz, draft, dirtySlide, dirtyRound, dirtyQuiz, selectedKey, roundTitle, pendingCreate,
-    roundId: selectedRoundForDraft?.id, metadata: { title, description, appearance, defaultDesign, resultTemplates, printTemplate } };
+  const workingCopy = { quiz, draft, dirtySlide, dirtyRound, dirtyQuiz, selectedKey, roundTitle, pendingCreate,
+    roundId: selectedRoundForDraft?.id, metadata: settings };
+  const driveWorkingCopy = useRef(workingCopy);
+  driveWorkingCopy.current = workingCopy;
+  const parkedQuiz = useMemo(() => quiz && overlayEntries(quiz, parked), [quiz, parked]);
   const preflightQuiz = useMemo(() => {
-    if (quiz === null) return null;
-    // Selection is UI state. Keep the saved validation snapshot stable while
-    // browsing, including pristine virtual system sections and round settings.
-    if (!dirtyQuiz && !dirtySlide && !dirtyRound && Object.keys(parked).length === 0) return quiz;
-    return quizWithDraft({ ...overlayEntries(quiz, parked), defaultAppearance: appearance, defaultDesign, resultTemplates, printTemplate }, {
+    if (!parkedQuiz || !dirty) return parkedQuiz;
+    return quizWithDraft({ ...parkedQuiz, defaultAppearance: appearance, defaultDesign, resultTemplates, printTemplate }, {
       title,
       description,
       draft: dirtySlide || dirtyRound ? draft : null,
@@ -325,9 +326,13 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
         ? { roundId: selectedRoundForDraft.id, roundTitle }
         : {}),
     });
-  }, [appearance, defaultDesign, description, dirtyQuiz, dirtyRound, dirtySlide, draft, parked, pendingCreate, printTemplate, quiz, resultTemplates, roundTitle, selectedRoundForDraft, title]);
-  const outlineModel = useMemo(() => quiz === null ? null : buildSemanticQuizModel(overlayEntries(quiz,
-    Object.fromEntries(Object.entries(parked).filter(([, entry]) => entry.pendingCreate === null)))), [quiz, parked]);
+  }, [appearance, defaultDesign, description, dirty, dirtyRound, dirtySlide, draft, parkedQuiz, pendingCreate, printTemplate, resultTemplates, roundTitle, selectedRoundForDraft, title]);
+  const outlineModel = useMemo(() => {
+    if (!quiz || !parkedQuiz || parkedQuiz === quiz) return semantic;
+    // New slides have their own draft row until saved.
+    const existing = Object.entries(parked).filter(([, entry]) => entry.pendingCreate === null);
+    return buildSemanticQuizModel(existing.length === Object.keys(parked).length ? parkedQuiz : overlayEntries(quiz, Object.fromEntries(existing)));
+  }, [quiz, parkedQuiz, parked, semantic]);
   const validationSnapshot = useMemo(() => preflightQuiz === null ? null : { quiz: preflightQuiz, dirty }, [preflightQuiz, dirty]);
   const [checkedSnapshot, setCheckedSnapshot] = useState<typeof validationSnapshot>(null);
   useEffect(() => {
@@ -356,12 +361,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
       }
       const model = buildSemanticQuizModel(loaded);
       setQuiz(loaded);
-      setTitle(loaded.title);
-      setDescription(loaded.description);
-      setAppearance(loaded.defaultAppearance ?? initialAppearance);
-      setDefaultDesign(loaded.defaultDesign ?? {});
-      setResultTemplates(loaded.resultTemplates ?? {});
-      setPrintTemplate(loaded.printTemplate ?? {});
+      setSettings(quizMetadata(loaded));
       setSelectedKey(preferredSlideId === undefined ? preferredKey : selectionForSlide(preferredSlideId, model, preferredKey));
       setDirtySlide(false);
       setDirtyQuiz(false);
@@ -407,10 +407,9 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
       const rebased = rebaseDriveChanges(current.quiz, loaded, entries, current.dirtyQuiz ? current.metadata : null);
       if (!rebased) { setError(driveConflictMessage); setSaveFailed(true); return; }
       driveRefreshApplied.current = driveRefreshNeeded;
-      const metadata = rebased.metadata ?? quizMetadata(loaded);
-      setParked(rebased.entries); setQuiz(loaded); setTitle(metadata.title); setDescription(metadata.description);
-      setAppearance(metadata.appearance); setDefaultDesign(metadata.defaultDesign ?? {});
-      setResultTemplates(metadata.resultTemplates ?? {}); setPrintTemplate(metadata.printTemplate ?? {});
+      setParked(rebased.entries);
+      setQuiz(loaded);
+      setSettings(rebased.metadata ?? quizMetadata(loaded));
     }).catch(() => { /* A background read must not replace the editor's save/error state. */ });
   }, [dirty, driveEnabled, driveRefreshNeeded, loading, quiz?.id, quizId, saving, setParked, uploading]);
 
@@ -532,7 +531,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
         setParked(entries); setSelectedKey(key); setError('Název kola nesmí být prázdný.'); return null;
       }
     }
-    if (dirtyQuiz && title.trim() === '') { setError('Název kvízu nesmí být prázdný.'); return null; }
+    if (dirtyQuiz && settings.title.trim() === '') { setError('Název kvízu nesmí být prázdný.'); return null; }
     savePending.current = true; setSaving(true); setError(null); setSaveFailed(false); setRefreshFailure(null);
     try {
       const operations = {
@@ -540,7 +539,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
         updateRound: updateQuizRound, updateMetadata: updateQuizMetadata,
       };
       let base = quiz;
-      let metadata: PendingMetadata | null = dirtyQuiz ? { title, description, appearance, defaultDesign, resultTemplates, printTemplate } : null;
+      let metadata: PendingMetadata | null = dirtyQuiz ? settings : null;
       const importing = driveEnabled && driveImports.entries.length > 0;
       if (importing) {
         const fresh = await getEditorQuiz(quiz.id);
@@ -564,9 +563,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
       setParked(result.remaining);
       setQuiz(result.quiz);
       setDirtyQuiz(result.metadataPending);
-      const retainedMetadata = result.metadataPending && metadata ? metadata : quizMetadata(result.quiz);
-      setTitle(retainedMetadata.title); setDescription(retainedMetadata.description); setAppearance(retainedMetadata.appearance);
-      setDefaultDesign(retainedMetadata.defaultDesign ?? {}); setResultTemplates(retainedMetadata.resultTemplates ?? {}); setPrintTemplate(retainedMetadata.printTemplate ?? {});
+      setSettings(result.metadataPending && metadata ? metadata : quizMetadata(result.quiz));
       const active = result.remaining[selectedKey];
       setDirtySlide(active?.dirtySlide ?? false); setDirtyRound(active?.dirtyRound ?? false);
       setPendingCreate(active?.pendingCreate ?? null);
@@ -600,7 +597,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     } catch (saveError) {
       setSaveFailed(true); setError(safeErrorMessage(saveError)); return null;
     } finally { savePending.current = false; setSaving(false); }
-  }, [appearance, defaultDesign, resultTemplates, printTemplate, can, description, dirtyQuiz, dirtyRound, dirtySlide, draft, driveEnabled, driveImports.entries.length, driveImports.queueSavedSlides, leaving, pendingCreate, quiz, editingDisabled, reload, roundTitle, selectedKey, selectedRoundForDraft, semantic, setParked, title]);
+  }, [settings, can, dirtyQuiz, dirtyRound, dirtySlide, draft, driveEnabled, driveImports.entries.length, driveImports.queueSavedSlides, leaving, pendingCreate, quiz, editingDisabled, reload, roundTitle, selectedKey, selectedRoundForDraft, semantic, setParked]);
 
   useEffect(() => {
     const keyboardSave = (event: KeyboardEvent) => {
@@ -615,12 +612,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
 
   function discardDraft() {
     if (quiz === null) return;
-    setTitle(quiz.title);
-    setDescription(quiz.description);
-    setAppearance(quiz.defaultAppearance ?? initialAppearance);
-    setDefaultDesign(quiz.defaultDesign ?? {});
-    setResultTemplates(quiz.resultTemplates ?? {});
-    setPrintTemplate(quiz.printTemplate ?? {});
+    setSettings(quizMetadata(quiz));
     setDirtySlide(false);
     setDirtyQuiz(false);
     setDirtyRound(false);
@@ -868,6 +860,9 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     : secondarySection && draft ? { ...secondarySection, slide: draft } : undefined;
   const selectedTemplate = selectedKey.startsWith('results:') ? selectedKey.slice('results:'.length) as 'interim' | 'final' : undefined;
   const template = selectedTemplate ? resultTemplates[selectedTemplate] : undefined;
+  function changeTemplate(patch: ResultTemplate) {
+    if (selectedTemplate) changeSettings({ resultTemplates: { ...resultTemplates, [selectedTemplate]: { ...template, ...patch } } });
+  }
   const inheritedRound = selectedRound === undefined ? undefined : (parked[`round:${selectedRound.id}`]?.draft ?? selectedRound.settingsSlide)?.design;
   const inheritedDesign = resolveSlideDesign(defaultDesign, selectedKey.startsWith('round:') ? undefined : inheritedRound);
   const previewBase = selectedTemplate ? localDraft('end', 0, { title: template?.title ?? (selectedTemplate === 'final' ? 'Finální výsledky' : 'Průběžné pořadí'), text: template?.subtitle ?? 'Pořadí a body se doplní z publikovaných výsledků.', ...(template?.design ? { design: template.design } : {}) }) : draft ?? selectedRound?.settingsSlide ?? semantic.introduction.find((item) => item.slide)?.slide ?? quiz.slides[0];
@@ -1011,19 +1006,19 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
             if (!dirty && saved) driveImports.retry(saved, field);
           }} />}
           {selectedKey === 'quiz' && (
-            <QuizSettingsForm appearance={appearance} onAppearance={value => {setAppearance(value);setDirtyQuiz(true);}} quiz={quiz} title={title} description={description} disabled={editingDisabled || saving}
-              onTitle={(value) => { setTitle(value); setDirtyQuiz(true); }}
-              onDescription={(value) => { setDescription(value); setDirtyQuiz(true); }} />
+            <QuizSettingsForm appearance={appearance} onAppearance={appearance => changeSettings({ appearance })} quiz={quiz} title={title} description={description} disabled={editingDisabled || saving}
+              onTitle={title => changeSettings({ title })}
+              onDescription={description => changeSettings({ description })} />
           )}
           {selectedKey === 'quiz' && quiz.slides.length === 0 && <div className="editor-get-started"><button type="button" className="primary-button" disabled={editingDisabled || saving || uploading} onClick={() => void mutate(current => createQuizRound(current.id, current.revision, `${buildSemanticQuizModel(current).rounds.length + 1}. kolo`), undefined, true)}>Přidat první kolo</button><p className="field-help">Do kola pak přidáte otázky. Další nastavení můžete nechat na později.</p></div>}
-          {selectedKey === 'quiz' && <EditorDisclosure title="Vzhled celého kvízu" busy={uploading}>{() => <SlideDesignFields lockLayout scope="quiz" value={defaultDesign} disabled={editingDisabled || saving || uploading} onChange={value => { setDefaultDesign(value); setDirtyQuiz(true); }} />}</EditorDisclosure>}
-          {selectedKey === 'quiz' && <EditorDisclosure title="Tiskové materiály" busy={uploading}>{() => <PrintTemplateFields quizId={quiz.id} value={printTemplate} disabled={editingDisabled || saving || uploading} onChange={value => { setPrintTemplate(value); setDirtyQuiz(true); }} />}</EditorDisclosure>}
+          {selectedKey === 'quiz' && <EditorDisclosure title="Vzhled celého kvízu" busy={uploading}>{() => <SlideDesignFields lockLayout scope="quiz" value={defaultDesign} disabled={editingDisabled || saving || uploading} onChange={defaultDesign => changeSettings({ defaultDesign })} />}</EditorDisclosure>}
+          {selectedKey === 'quiz' && <EditorDisclosure title="Tiskové materiály" busy={uploading}>{() => <PrintTemplateFields quizId={quiz.id} value={printTemplate} disabled={editingDisabled || saving || uploading} onChange={printTemplate => changeSettings({ printTemplate })} />}</EditorDisclosure>}
           {selectedTemplate && <section className="editor-form-stack">
             <header className="content-form-heading"><span>Šablona výsledků</span><h2>{selectedTemplate === 'final' ? 'Finální vyhlášení' : 'Průběžné pořadí'}</h2></header>
             <p className="field-help">Názvy týmů, body a pořadí doplní aplikace z publikovaných výsledků. Zde připravujete jejich vzhled.</p>
-            <label className="form-field">Nadpis<input disabled={editingDisabled || saving} maxLength={500} value={template?.title ?? ''} placeholder={selectedTemplate === 'final' ? 'Finální výsledky' : 'Průběžné pořadí'} onChange={event => { setResultTemplates({ ...resultTemplates, [selectedTemplate]: { ...template, title: event.target.value } }); setDirtyQuiz(true); }} /></label>
-            <label className="form-field">Doprovodný text<textarea disabled={editingDisabled || saving} maxLength={2000} value={template?.subtitle ?? ''} onChange={event => { setResultTemplates({ ...resultTemplates, [selectedTemplate]: { ...template, subtitle: event.target.value } }); setDirtyQuiz(true); }} /></label>
-            <SlideDesignFields scope="results" value={template?.design ?? {}} inherited={defaultDesign} disabled={editingDisabled || saving || uploading} onChange={value => { setResultTemplates({ ...resultTemplates, [selectedTemplate]: { ...template, design: value } }); setDirtyQuiz(true); }} />
+            <label className="form-field">Nadpis<input disabled={editingDisabled || saving} maxLength={500} value={template?.title ?? ''} placeholder={selectedTemplate === 'final' ? 'Finální výsledky' : 'Průběžné pořadí'} onChange={event => changeTemplate({ title: event.target.value })} /></label>
+            <label className="form-field">Doprovodný text<textarea disabled={editingDisabled || saving} maxLength={2000} value={template?.subtitle ?? ''} onChange={event => changeTemplate({ subtitle: event.target.value })} /></label>
+            <SlideDesignFields scope="results" value={template?.design ?? {}} inherited={defaultDesign} disabled={editingDisabled || saving || uploading} onChange={value => changeTemplate({ design: value })} />
           </section>}
           {selectedSection !== undefined && draft !== null && draft.id === (selectedSection.slide?.id ?? `local-${selectedSection.key === 'opening' ? 'intro' : selectedSection.key}`) && (
             <SystemSectionForm section={selectedSection} slide={draft} model={semantic} disabled={editingDisabled || saving}

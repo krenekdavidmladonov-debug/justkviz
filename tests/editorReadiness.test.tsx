@@ -475,11 +475,38 @@ it('debounces edits, hides stale results and checks only the newest complete wor
   expect(practice?.disabled).toBe(true);
 });
 
+it('retains the title, description and templates together when a settings save is retried', async () => {
+  const resultTemplates = { final: { title: 'Vítězové' } };
+  vi.mocked(getEditorQuiz).mockResolvedValue({ ...quiz, resultTemplates });
+  vi.mocked(updateQuizMetadata).mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ quizId: quiz.id, revision: 2, slideCount: 2, roundCount: 1, questionCount: 2 });
+  await render('');
+  const form = host.querySelector('[aria-labelledby="quiz-settings-title"]')!;
+  const title = form.querySelector('input')!, description = form.querySelector('textarea')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(title, 'Nový večer');
+    title.dispatchEvent(new Event('input', { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(description, 'Změněný popis');
+    description.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const save = () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Uložit vše')!.click();
+  await act(async () => save());
+  expect(title.value).toBe('Nový večer');
+  expect(description.value).toBe('Změněný popis');
+  await act(async () => save());
+  expect(vi.mocked(updateQuizMetadata).mock.calls).toEqual([
+    [quiz.id, 1, 'Nový večer', 'Změněný popis', expect.any(Object), {}, resultTemplates, {}],
+    [quiz.id, 1, 'Nový večer', 'Změněný popis', expect.any(Object), {}, resultTemplates, {}],
+  ]);
+});
+
 it('readiness includes parked edits from another question without saving or overwriting them', async () => {
   await render();
   await setText('prompt', 'První rozepsané zadání');
   const second = [...host.querySelectorAll<HTMLButtonElement>('.outline-question')].find(button => button.textContent?.includes('Zadání q2'))!;
   await act(async () => second.click());
+  await setText('correctAnswer', 'Pracovní verze');
+  await advance(220);
   await setText('correctAnswer', 'Druhá rozepsaná odpověď');
   await advance(220);
   const checked = vi.mocked(runQuizPreflight).mock.lastCall?.[0];
@@ -487,6 +514,8 @@ it('readiness includes parked edits from another question without saving or over
   expect(checked?.slides.find(slide => slide.id === 'q2')?.correctAnswer).toBe('Druhá rozepsaná odpověď');
   expect(quiz.slides[0]?.text).toBe('Zadání q1');
   expect(quiz.slides[1]?.correctAnswer).toBe('Odpověď');
+  await act(async () => host.querySelector<HTMLButtonElement>('.outline-question')!.click());
+  expect(questionField('prompt').value).toBe('První rozepsané zadání');
 });
 
 it('a readiness deep link opens and focuses the lazy appearance section for an invalid background', async () => {
