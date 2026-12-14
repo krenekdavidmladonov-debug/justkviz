@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef } from 'react';
+import { useModalDialog } from '../../ui/useModalDialog';
+import { useId } from 'react';
 import { pointsText } from '../scoring/model';
 import type { ResultsPreview } from './types';
 import '../live/finale-readiness.css';
@@ -10,13 +11,8 @@ export function InterimResultsPreview({ rows, missing, disabled, onClose, onPubl
   readonly onClose: () => void;
   readonly onPublish: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useModalDialog();
   const titleId = useId();
-  useEffect(() => {
-    const previous = document.activeElement, modal = dialog.current;
-    modal?.showModal();
-    return () => { modal?.close(); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
-  }, []);
   const missingTeams = [...new Map(missing.map(({ teamId, teamName }) => [teamId, teamName])).values()];
   return <dialog ref={dialog} className="finale-readiness-dialog" aria-labelledby={titleId}
     onKeyDown={event => event.stopPropagation()} onCancel={event => { event.preventDefault(); onClose(); }}>

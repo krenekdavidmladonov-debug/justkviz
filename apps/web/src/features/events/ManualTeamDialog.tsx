@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useModalDialog } from '../../ui/useModalDialog';
+import { useRef, useState } from 'react';
 
 import { adminAddEventTeam, adminUpdateEventTeam, registrationActionError } from './registrationApi';
 import type { EventRecord, RegistrationRecord } from './types';
@@ -8,7 +9,7 @@ export function ManualTeamDialog({ event, team, onClose, onSaved }: {
   onClose: () => void; onSaved: (id: string, name: string) => Promise<void>;
 }) {
   const maximumMembers = Math.min(4, event.teamSizeMax);
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useModalDialog();
   const busy = useRef(false);
   const [requestId] = useState(() => crypto.randomUUID());
   const [teamName, setTeamName] = useState(team?.teamName ?? '');
@@ -16,12 +17,6 @@ export function ManualTeamDialog({ event, team, onClose, onSaved }: {
   const [contactEmail, setContactEmail] = useState(team?.contactEmail ?? '');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    const modal = dialog.current;
-    const previous = document.activeElement;
-    modal?.showModal();
-    return () => { modal?.close(); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
-  }, []);
   const submit = async () => {
     if (busy.current) return;
     busy.current = true; setPending(true); setError(null);

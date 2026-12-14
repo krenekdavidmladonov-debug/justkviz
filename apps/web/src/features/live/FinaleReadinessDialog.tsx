@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useModalDialog } from '../../ui/useModalDialog';
 import type { ResultsPreview } from '../leaderboard/types';
 import './finale-readiness.css';
 
@@ -10,12 +10,7 @@ export function FinaleReadinessDialog({ preview, eventId, onScoring, onClose, on
   readonly onRetry: () => void;
   readonly onPreview?: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const previous = document.activeElement, modal = dialog.current;
-    modal?.showModal();
-    return () => { modal?.close(); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
-  }, []);
+  const dialog = useModalDialog();
   const missing = preview.missing ?? [];
   const rounds = preview.includedRounds ?? [];
   const total = preview.rows.length * rounds.length;
