@@ -7,12 +7,12 @@ import type { EditorQuiz, EditorSlide, PreflightIssue, PreflightMediaSummary } f
 
 export interface PreflightMediaUse { readonly source: string; readonly field: string; readonly slide?: EditorSlide; readonly image: boolean }
 /** References actually used by presentation; provenance/originalMediaSource is not an export input. */
-export function collectPreflightMedia(quiz: EditorQuiz): PreflightMediaUse[] {
+export function collectPreflightMedia(quiz: EditorQuiz, rounds = buildSemanticQuizModel(quiz).rounds): PreflightMediaUse[] {
   const uses: PreflightMediaUse[] = [];
   const add = (source: string | undefined, field: string, image: boolean, slide?: EditorSlide) => {
     if (source && (isSafeHttpUrl(source) || parseQuizAsset(source) || (!image && youtubeVideoId(source)))) uses.push({ source, field, image, ...(slide ? { slide } : {}) });
   };
-  const roundDesigns = new Map(buildSemanticQuizModel(quiz).rounds.flatMap(round => round.slides.map(slide => [slide.id, round.settingsSlide?.design] as const)));
+  const roundDesigns = new Map(rounds.flatMap(round => round.slides.map(slide => [slide.id, round.settingsSlide?.design] as const)));
   for (const slide of quiz.slides) {
     if (slide.hidden && canHideInfoSlide(slide)) continue;
     for (const field of ['questionImage', 'answerImage'] as const) add(slide[field], field, true, slide);
@@ -42,10 +42,11 @@ const words = (value: string) => value.normalize('NFKD').replace(/\p{M}/gu, '').
 const stopWords = new Set(['a', 'v', 've', 'na', 'do', 'od', 'z', 'ze', 's', 'se', 'u', 'o', 'i', 'je', 'to', 'the', 'of', 'and']);
 /** Never returns the matched private word or the URL as diagnostic evidence. */
 export function imageUrlContainsAnswer(source: string, slide: EditorSlide): boolean {
+  return imageUrlHints(source, [{ slide }]);
+}
+
+function imageUrlHints(source: string, uses: readonly Pick<PreflightMediaUse, 'slide'>[]): boolean {
   if (!isSafeHttpUrl(source)) return false;
-  const index = correctOptionIndex(slide);
-  const answer = index === undefined ? slide.correctAnswer : slide.options[index] ?? '';
-  const answerWords = words(answer).filter(word => word.length >= 2 && !stopWords.has(word));
   let decoded = source;
   // Decode nested percent encodings, bounded independently of untrusted input.
   for (let n = 0; n < 3; n++) {
@@ -54,18 +55,27 @@ export function imageUrlContainsAnswer(source: string, slide: EditorSlide): bool
     decoded = next;
   }
   const urlWords = new Set(words(decoded));
-  return answerWords.some(word => urlWords.has(word));
+  return uses.some(({ slide }) => {
+    if (!slide) return false;
+    const index = slide.options.length ? correctOptionIndex(slide) : undefined;
+    const answer = index === undefined ? slide.correctAnswer : slide.options[index] ?? '';
+    return words(answer).some(word => word.length >= 2 && !stopWords.has(word) && urlWords.has(word));
+  });
 }
 
 export function mediaReadiness(quiz: EditorQuiz, options: {
   readonly imageWidths?: ReadonlyMap<string, number>;
   readonly offlineExcludedReferences?: ReadonlySet<string>;
-} = {}): { summary: PreflightMediaSummary; issues: PreflightIssue[] } {
-  const uses = collectPreflightMedia(quiz), images = new Set(uses.filter(use => use.image).map(use => use.source));
-  const sources = new Map(uses.map(use => [use.source, use]));
-  const summary = { imageCount: images.size, smallImageCount: 0, unknownImageCount: 0,
+} = {}, rounds = buildSemanticQuizModel(quiz).rounds): { summary: PreflightMediaSummary; issues: PreflightIssue[] } {
+  const sources = new Map<string, PreflightMediaUse[]>();
+  for (const use of collectPreflightMedia(quiz, rounds)) {
+    const group = sources.get(use.source);
+    if (group) group.push(use);
+    else sources.set(use.source, [use]);
+  }
+  const summary = { imageCount: 0, smallImageCount: 0, unknownImageCount: 0,
     offlineExcludedCount: 0, youtubeCount: 0, driveCount: 0, externalCount: 0, answerUrlCount: 0 };
-  const references = new Map(buildSemanticQuizModel(quiz).rounds.flatMap(round => round.questions.map(question => [question.slide.id, { roundId: round.id, roundPosition: round.position, questionNumber: question.number, questionType: question.type }] as const)));
+  const references = new Map(rounds.flatMap(round => round.questions.map(question => [question.slide.id, { roundId: round.id, roundPosition: round.position, questionNumber: question.number, questionType: question.type }] as const)));
   const issues: PreflightIssue[] = [];
   const add = (use: PreflightMediaUse, code: PreflightIssue['code'], message: string) => {
     const slide = use.slide;
@@ -73,7 +83,8 @@ export function mediaReadiness(quiz: EditorQuiz, options: {
       reference: { quizId: quiz.id, ...(slide ? { questionId: slide.id, ...references.get(slide.id) } : {}) },
       ...(slide?.isQuestion && slide.roundId ? { fixTarget: { kind: 'question' as const, questionId: slide.id, roundId: slide.roundId, field: use.field } } : {}) });
   };
-  for (const [source, use] of sources) {
+  for (const [source, uses] of sources) {
+    const use = uses.at(-1)!; // Preserve the last reference for each warning.
     const kind = offlineMediaSourceKind(source) ?? (options.offlineExcludedReferences?.has(source) ? 'drive' : undefined);
     if (kind) {
       summary.offlineExcludedCount++;
@@ -82,11 +93,12 @@ export function mediaReadiness(quiz: EditorQuiz, options: {
       else summary.externalCount++;
       add(use, 'MEDIA_NOT_OFFLINE', `${kind === 'youtube' ? 'YouTube ukázka' : kind === 'drive' ? 'Médium na Google Drive' : 'Externí médium'} nevstupuje do offline balíčku. Pro offline hraní použijte vlastní soubor v podporovaném úložišti.`);
     }
-    if (images.has(source)) {
+    if (uses.some(item => item.image)) {
+      summary.imageCount++;
       const width = options.imageWidths?.get(source);
       if (!Number.isSafeInteger(width) || width === undefined || width < 1) summary.unknownImageCount++;
       else if (width < 800) { summary.smallImageCount++; add(use, 'IMAGE_WIDTH_SMALL', 'Obrázek má šířku menší než 800 px. Pro projekci zvažte větší obrázek.'); }
-      if (uses.some(item => item.source === source && item.slide && imageUrlContainsAnswer(source, item.slide))) {
+      if (imageUrlHints(source, uses)) {
         summary.answerUrlCount++;
         add(use, 'IMAGE_URL_ANSWER_HINT', 'Adresa externího obrázku může napovídat správnou odpověď. Zvažte vlastní soubor s neutrálním názvem.');
       }

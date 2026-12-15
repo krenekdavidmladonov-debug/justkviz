@@ -257,7 +257,7 @@ export function runQuizPreflight(
         message: 'Ukázka odpovědi z YouTube potřebuje internet – offline se nepřehraje.', reference,
         fixTarget: fixTarget('answerYoutubeClip', round.id, question.slide.id),
       });
-      const type = semanticQuestionType(question.slide);
+      const { type } = question;
       if ((type === 'audio' || type === 'video') && youtubeVideoId(question.slide.mediaSource) !== undefined) {
         issues.push({
           severity: 'WARNING', code: 'MEDIA_ONLINE_UNVERIFIED', category: 'MEDIA',
@@ -284,18 +284,18 @@ export function runQuizPreflight(
     });
   }
 
-  const media = mediaReadiness(quiz, options);
+  const media = mediaReadiness(quiz, options, model.rounds);
   issues.push(...media.issues);
 
-  const countFor = (category: PreflightCategory) => ({
-    blockers: issues.filter((item) => item.category === category && item.severity === 'BLOCKER').length,
-    warnings: issues.filter((item) => item.category === category && item.severity === 'WARNING').length,
-  });
   const categoryCounts = Object.fromEntries(
-    categories.map((category) => [category, countFor(category)]),
-  ) as Record<PreflightCategory, ReturnType<typeof countFor>>;
-  const blockerCount = issues.filter((item) => item.severity === 'BLOCKER').length;
-  const warningCount = issues.filter((item) => item.severity === 'WARNING').length;
+    categories.map(category => [category, { blockers: 0, warnings: 0 }]),
+  ) as Record<PreflightCategory, { blockers: number; warnings: number }>;
+  let blockerCount = 0;
+  for (const { category, severity } of issues) {
+    if (severity === 'BLOCKER') blockerCount++;
+    categoryCounts[category][severity === 'BLOCKER' ? 'blockers' : 'warnings']++;
+  }
+  const warningCount = issues.length - blockerCount;
   return {
     status: blockerCount > 0 ? 'BLOCKED' : warningCount > 0 ? 'READY_WITH_WARNINGS' : 'READY',
     source,

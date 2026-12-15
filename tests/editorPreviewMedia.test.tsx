@@ -105,10 +105,13 @@ test('editor measures answers while question mode is visible and removes the war
 
 test('preflight measures an unopened question, reports only a recommendation, and revocation removes private measurement', async () => {
   fit.tooLong = true;
-  const quiz = measuredQuiz('PRIVATE_LENGTH_SECRET');
+  const source = measuredQuiz('PRIVATE_LENGTH_SECRET');
+  const quiz = { ...source, slides: source.slides.map(slide => slide.isQuestion ? { ...slide, questionImage: 'https://example.test/length.jpg' } : slide) };
   await act(async () => root.render(<MemoryRouter><QuizPreflightPanel quizId={quiz.id} quiz={quiz} result={runQuizPreflight(quiz)} answersReadable /></MemoryRouter>));
   await measurementFrame();
   expect(host.textContent).toContain(answerLengthWarning);
+  expect(host.querySelector('[data-issue-code="IMAGE_URL_ANSWER_HINT"]')).not.toBeNull();
+  expect(host.querySelector('[data-category="PROJECTOR"]')?.getAttribute('data-category-warnings')).toBe('1');
   const issue = host.querySelector('[data-issue-code="ANSWER_TOO_LONG"]')!;
   expect(issue.className).toContain('severity-warning');
   expect(host.querySelector('[data-content-blocker-count]')?.getAttribute('data-content-blocker-count')).toBe('0');
@@ -116,6 +119,7 @@ test('preflight measures an unopened question, reports only a recommendation, an
   await act(async () => root.render(<MemoryRouter><QuizPreflightPanel quizId={quiz.id} quiz={quiz} result={runQuizPreflight(quiz)} answersReadable={false} /></MemoryRouter>));
   await measurementFrame();
   expect(host.textContent).not.toContain(answerLengthWarning);
+  expect(host.querySelector('[data-issue-code="IMAGE_URL_ANSWER_HINT"]')).toBeNull();
   expect(document.body.textContent).not.toContain('PRIVATE_LENGTH_SECRET');
   expect(host.querySelector('[aria-hidden=true][inert]')).toBeNull();
 });

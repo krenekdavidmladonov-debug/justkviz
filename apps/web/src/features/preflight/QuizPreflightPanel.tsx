@@ -55,7 +55,7 @@ export function QuizPreflightPanel({
 }) {
   const quiz = useMemo(() => sourceQuiz ? preflightVisibleQuiz(sourceQuiz, answersReadable) : undefined, [sourceQuiz, answersReadable]);
   const widths = useSyncExternalStore(subscribePreflightImageWidths, preflightImageWidths);
-  const baseResult = useMemo(() => quiz ? runQuizPreflight(quiz, { source: originalResult.source, hasUnsavedChanges: originalResult.issues.some(issue => issue.code === 'UNSAVED_CHANGES'), imageWidths: widths }) : originalResult, [quiz, originalResult, widths]);
+  const baseResult = useMemo(() => quiz && (!answersReadable || widths.size > 0) ? runQuizPreflight(quiz, { source: originalResult.source, hasUnsavedChanges: originalResult.issues.some(issue => issue.code === 'UNSAVED_CHANGES'), imageWidths: widths }) : originalResult, [quiz, answersReadable, originalResult, widths]);
   const imageSources = useMemo(() => quiz ? collectPreflightMedia(quiz).filter(use => use.image).map(use => use.source) : [], [quiz]);
   const answerSlides = useMemo(() => quiz && answersReadable ? answerMeasurementSlides(quiz) : [], [quiz, answersReadable]);
   const [measuredAnswers, setMeasuredAnswers] = useState<AnswerLengthResult | null>(null);
@@ -76,9 +76,9 @@ export function QuizPreflightPanel({
   const result = { ...baseResult, issues: [...baseResult.issues, ...answerIssues], warningCount: baseResult.warningCount + answerIssues.length + failedImports.length,
     status: baseResult.status === 'READY' && (answerIssues.length + failedImports.length > 0) ? 'READY_WITH_WARNINGS' as const : baseResult.status };
   // Unsaved work is distinct from the optional editorial recommendations.
-  const hasUnsaved = result.issues.some(issue => issue.code === 'UNSAVED_CHANGES');
   const contentIssues = result.issues.filter(issue => issue.code !== 'UNSAVED_CHANGES');
-  const contentBlockers = contentIssues.filter(issue => issue.severity === 'BLOCKER').length;
+  const hasUnsaved = result.issues.length !== contentIssues.length;
+  const contentBlockers = result.blockerCount - Number(hasUnsaved);
   const contentReady = contentBlockers === 0;
   const statusMessage = !contentReady
     ? `Kontrola našla ${contentBlockers} ${plural(contentBlockers, 'věc', 'věci', 'věcí')} k prověření. Spuštění tím není podmíněné.`
@@ -86,12 +86,13 @@ export function QuizPreflightPanel({
     : result.warningCount > 0
       ? 'Kontrola nenašla zásadní nedostatky. Můžete si projít doporučení.'
       : 'Kontrola nenašla žádné nedostatky.';
-  const visibleCategories = Object.keys(categoryLabels).map(category => [category, {
-    blockers: contentIssues.filter(issue => issue.category === category && issue.severity === 'BLOCKER').length,
-    warnings: contentIssues.filter(issue => issue.category === category && issue.severity === 'WARNING').length
-      + (category === 'MEDIA' ? failedImports.length : 0),
-  }] as const)
-    .filter(([, count]) => count.blockers > 0 || count.warnings > 0);
+  const visibleCategories = (Object.keys(categoryLabels) as (keyof typeof categoryLabels)[]).map(category => {
+    const { blockers, warnings } = result.categories[category];
+    return [category, {
+      blockers: blockers - Number(category === 'STRUCTURE' && hasUnsaved),
+      warnings: warnings + (category === 'MEDIA' ? failedImports.length : category === 'PROJECTOR' ? answerIssues.length : 0),
+    }] as const;
+  }).filter(([, count]) => count.blockers > 0 || count.warnings > 0);
 
   return (
     <section
@@ -151,7 +152,7 @@ export function QuizPreflightPanel({
               data-category-blockers={count.blockers}
               data-category-warnings={count.warnings}
             >
-              <strong>{categoryLabels[category as keyof typeof categoryLabels]}</strong>
+              <strong>{categoryLabels[category]}</strong>
               <span>{count.blockers > 0 ? `${count.blockers} k opravě` : ''}{count.blockers > 0 && count.warnings > 0 ? ' · ' : ''}{count.warnings > 0 ? `${count.warnings} doporučení` : ''}</span>
             </li>
           ))}

@@ -214,6 +214,14 @@ describe('advisory media readiness', () => {
     expect(codes(runQuizPreflight(quiz([{ ...value, correctAnswer: '' }])))).not.toContain('IMAGE_URL_ANSWER_HINT');
   });
 
+  test('a shared image checks every answer once per source and keeps the last reference', () => {
+    const questionImage = 'https://example.test/zelva.png';
+    const result = runQuizPreflight(quiz([slide({ questionImage, correctAnswer: 'Želva' }),
+      slide({ id: 'last', position: 2, questionImage, correctAnswer: 'Jelen' })]));
+    expect(result.media).toMatchObject({ imageCount: 1, answerUrlCount: 1 });
+    expect(result.issues.filter(issue => issue.code === 'IMAGE_URL_ANSWER_HINT').map(issue => issue.reference.questionId)).toEqual(['last']);
+  });
+
   test('never mutates the source quiz while deriving advice', () => {
     const value = quiz([slide({ questionImage: 'https://example.test/synthetic.png' })]);
     const before = JSON.stringify(value);

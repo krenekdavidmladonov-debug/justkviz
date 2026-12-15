@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AssetImage } from '../media/AssetImage';
 import { preflightImageObservationEpoch, preflightImageWidths, subscribePreflightImageWidths } from './imageObservations';
 
@@ -12,15 +12,16 @@ export function ImageResolutionCheck({ sources }: { readonly sources: readonly s
   const [run, setRun] = useState<{ sources: readonly string[]; done: ReadonlySet<string>; epoch: number } | null>(null);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const unknown = [...new Set(sources)].filter(source => !widths.has(source));
-  const active = run && run.epoch === preflightImageObservationEpoch() ? run.sources.filter(source => sources.includes(source) && !run.done.has(source)).slice(0, 3) : [];
+  const unique = useMemo(() => new Set(sources), [sources]);
+  const unknown = [...unique].filter(source => !widths.has(source));
+  const active = run && run.epoch === preflightImageObservationEpoch() ? run.sources.filter(source => unique.has(source) && !run.done.has(source)).slice(0, 3) : [];
   const complete = useRef((source: string) => {
     if (mounted.current) setRun(current => current && current.epoch === preflightImageObservationEpoch() && !current.done.has(source)
       ? { ...current, done: new Set([...current.done, source]) } : current);
   }).current;
   const checking = active.length > 0;
   return <div>
-    <p>Rozlišení: šířka pod 800 px je doporučení. Neověřené obrázky: {unknown.length} z {new Set(sources).size}. Neznámý rozměr není potvrzení kvality.</p>
+    <p>Rozlišení: šířka pod 800 px je doporučení. Neověřené obrázky: {unknown.length} z {unique.size}. Neznámý rozměr není potvrzení kvality.</p>
     <button type="button" className="secondary-button" disabled={!checking && unknown.length === 0} onClick={() => {
       if (checking) setRun(null);
       else setRun({ sources: unknown.slice(0, 400), done: new Set(), epoch: preflightImageObservationEpoch() });
