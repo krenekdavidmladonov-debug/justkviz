@@ -68,6 +68,20 @@ test('create and edit preserve the form contract and revision', async ({ page })
   expect(await page.evaluate(() => window.uxCalls)).toEqual(calls);
 });
 
+test('edit and quiz shortcuts scroll to the requested section even when repeated', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/admin/events/synthetic-event');
+  await page.locator('.event-actions summary').click();
+  await page.getByRole('link', { name: 'Upravit', exact: true }).click();
+  await expect(page.getByLabel('Název akce')).toBeInViewport();
+  const quiz = page.getByRole('link', { name: 'Kvíz', exact: true });
+  for (let i = 0; i < 2; i++) {
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await quiz.click();
+    await expect(page.locator('#event-quiz h2')).toBeInViewport();
+  }
+});
+
 test('save errors retain values and native constraints prevent invalid submissions', async ({ page }) => {
   await page.goto('/admin/events/synthetic-event?fail=1');
   await page.getByLabel('Název akce').fill('Neztratit koncept');

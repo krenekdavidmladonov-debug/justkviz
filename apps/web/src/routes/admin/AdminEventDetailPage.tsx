@@ -71,7 +71,7 @@ export function AdminEventDetailPage() {
 
 function EventDetail({ eventId }: { eventId: string | undefined }) {
   const navigate = useNavigate();
-  const { hash } = useLocation();
+  const { hash, key } = useLocation();
   const { can, currentUser, membership } = useAuth();
   const canChooseQuiz = can('event.manage') && can('quiz.read') && can('quiz.export') && can('quiz.answers.read') && can('quiz.notes.read');
   const [event, setEvent] = useState<EventRecord | null>(null);
@@ -136,8 +136,10 @@ function EventDetail({ eventId }: { eventId: string | undefined }) {
     void load();
   }, [load]);
   useEffect(() => {
-    if (!loading && hash === '#event-quiz') document.getElementById('event-quiz')?.scrollIntoView({ block: 'start' });
-  }, [hash, loading]);
+    if (!loading && ['#event-quiz', '#event-edit', '#event-referee', '#event-starts-at'].includes(hash)) {
+      document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' });
+    }
+  }, [hash, key, loading]);
   useEffect(() => {
     let current = true;
     setQuizzes([]);
