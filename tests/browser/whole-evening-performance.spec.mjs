@@ -34,18 +34,34 @@ test('comparable editor and moderator performance on separate synthetic fixture'
     for(let i=0;i<24;i++){
       const index=i*17%count,label=labels.get(index)||'Synthetic load question '+index;let start=performance.now();
       await page.locator('.outline-question').nth(index).click();await expect(page.getByLabel('Otázka *',{exact:true})).toHaveValue(label);samples.selectionMs.push(performance.now()-start);
-      start=performance.now();await page.getByRole('button',{name:'Náhled',exact:true}).click();await expect(page.locator('.round-editor-preview .slide-copy')).toContainText(label);samples.previewMs.push(performance.now()-start);await page.getByRole('button',{name:'Obsah',exact:true}).click();
+      // Wide screens show the content and preview side by side.
+      const tab = page.getByRole('button', { name: 'Náhled', exact: true });
+      const switchPanel = await tab.isVisible();
+      if (switchPanel) await tab.click();
+      const preview = page.locator('.round-editor-preview .slide-copy');
+      await expect(preview).toBeVisible();
+      await expect(preview).toContainText(label);
+      samples.previewMs.push(performance.now() - start);
+      if (switchPanel) await page.getByRole('button', { name: 'Obsah', exact: true }).click();
       if(i%4===0){const revised=label+' revised';start=performance.now();await page.getByLabel('Otázka *',{exact:true}).fill(revised);await page.getByRole('button',{name:'Uložit vše',exact:true}).click();await expect(page.locator('.save-state')).toHaveText('Uloženo');samples.saveMs.push(performance.now()-start);labels.set(index,revised);}
     }
     sessionId=(await identity.call('createLiveSession',{quizId})).sessionId;
     publicContext=await browser.newContext({baseURL});await loopback(publicContext);const projector=await publicContext.newPage();await projector.goto('/projector/'+sessionId);
     await page.goto('/admin/live/'+sessionId);await expect(page.locator('.live-control')).toBeVisible();
+    const advance = phase === 'baseline' ? '/nextSlide' : '/goToSlide';
     for(let i=0;i<12;i++){
-      const start=performance.now();await Promise.all([page.waitForResponse(r=>r.url().endsWith('/nextSlide')&&r.request().method()==='POST'),page.getByRole('button',{name:'Další →',exact:true}).click()]);
+      const start = performance.now();
+      const [response] = await Promise.all([
+        page.waitForResponse(r => r.url().endsWith(advance) && r.request().method() === 'POST'),
+        page.getByRole('button', { name: 'Další →', exact: true }).click(),
+      ]);
+      expect(response.ok()).toBe(true);
+      if (phase !== 'baseline') expect(response.request().postDataJSON().data).toMatchObject({ sessionId, direction: 1 });
       const state=(await identity.db.doc('sessions/'+sessionId).get()).data();await expect(page.locator('.live-control')).toHaveAttribute('data-current-position',String(state.currentSlidePosition));
+      expect(state.currentSlidePosition).toBe(i + 1);
       const published=(await identity.db.doc('publicSessions/'+sessionId).get()).data();await expect(projector.locator('.slide-renderer')).toContainText(published.text||published.title);samples.liveTransitionMs.push(performance.now()-start);
     }
     const summary=Object.fromEntries(Object.entries(samples).map(([key,values])=>{const sorted=[...values].sort((a,b)=>a-b);return [key,{n:values.length,min:sorted[0],median:sorted[Math.floor(sorted.length/2)],p95:sorted[Math.ceil(sorted.length*.95)-1],max:sorted.at(-1)}];}));
-    await mkdir('.local-data/whole-evening/evidence',{recursive:true});await writeFile('.local-data/whole-evening/evidence/performance-'+phase+'.json',JSON.stringify({phase,source:phase==='baseline'?'03476da archived source and backend':'working tree integrated source',environment:'same machine, pinned Chromium, production Vite preview, demo emulators',fixture:'separate synthetic 60 free-answer question fixture; no design overlays',method:'cold navigation: fresh authenticated context with empty asset cache,3 samples each; normal navigation: same warmed authenticated context,5 samples each; first save/live sample includes endpoint cold initialization',samples,summary},null,2));
+    await mkdir('.local-data/whole-evening/evidence',{recursive:true});await writeFile('.local-data/whole-evening/evidence/performance-'+phase+'.json',JSON.stringify({phase,source:phase==='baseline'?'03476da archived source and backend':'working tree integrated source',environment:'same machine, pinned Chromium, production Vite preview, demo emulators',fixture:'separate synthetic 60 free-answer question fixture; no design overlays',method:'cold navigation: fresh authenticated context with empty asset cache,3 samples each; normal navigation: same warmed authenticated context,5 samples each; preview from question selection to visible text; first save/live sample includes endpoint cold initialization',samples,summary},null,2));
   } finally {await publicContext?.close();if(sessionId){await identity.db.recursiveDelete(identity.db.doc('sessions/'+sessionId));await identity.db.doc('publicSessions/'+sessionId).delete();}await identity.db.recursiveDelete(identity.db.doc('quizzes/'+quizId));await identity.dispose();}
 });
