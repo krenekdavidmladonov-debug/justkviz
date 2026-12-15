@@ -339,10 +339,12 @@ function OfflineOperator({ runtime, revision, busy, task, progress, lock }: Oper
   const revealAllowed = !state.recap || validOfflineRecap(manifest, state.slidePosition, state.revealPosition);
   const current = manifest.slides.find(slide => slide.position === ((revealAllowed ? state.revealPosition : null) ?? state.slidePosition));
   const disabled = busy || Boolean(playBlock) || Boolean(runtime.syncedReceipt) || state.status === 'ended';
-  const results = calculateOfflineResults(manifest, state.scores, roundId);
-  const selectedRound = manifest.rounds.find(round => round.id === roundId)!;
-  const final = selectedRound.id === [...manifest.rounds].sort((a, b) => a.position - b.position).at(-1)!.id;
-  const allScoresComplete = calculateOfflineResults(manifest, state.scores, [...manifest.rounds].sort((a, b) => a.position - b.position).at(-1)!.id).complete;
+  const lastRoundId = manifest.rounds.find(round => round.position === manifest.rounds.length)!.id;
+  const final = roundId === lastRoundId;
+  const standings = useMemo(() => calculateOfflineResults(manifest, state.scores, lastRoundId), [manifest, state.scores, lastRoundId]);
+  const results = useMemo(() => final ? standings : calculateOfflineResults(manifest, state.scores, roundId),
+    [final, standings, manifest, state.scores, roundId]);
+  const allScoresComplete = standings.complete;
   const privateAudio = !runtime.syncedReceipt && current && !state.recap && ['audio', 'music'].includes(current.kind.toLowerCase())
     ? current.mediaSource || current.media.find(media => media.kind === 'audio' && media.role === 'prompt')?.source : undefined;
   return <>

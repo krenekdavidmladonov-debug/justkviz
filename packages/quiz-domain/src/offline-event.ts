@@ -322,7 +322,8 @@ export function parseOfflineManifest(value: unknown): OfflineEventManifest {
         const t = exact(value, ['id', 'name', 'revision']);
         return { id: id(t.id), name: text(t.name, 200), revision: integer(t.revision) };
     });
-    if (!rounds.length || !teams.length || rounds.length * teams.length > offlineEventLimits.scoreCells || new Set(rounds.map(r => r.id)).size !== rounds.length || new Set(teams.map(t => t.id)).size !== teams.length) {
+    const teamIds = new Set(teams.map(t => t.id)), roundIds = new Set(rounds.map(r => r.id));
+    if (!rounds.length || !teams.length || rounds.length * teams.length > offlineEventLimits.scoreCells || roundIds.size !== rounds.length || teamIds.size !== teams.length) {
         fail();
     }
     if ([...rounds].sort((a, b) => a.position - b.position).some((round, index) => round.position !== index + 1)) {
@@ -332,7 +333,7 @@ export function parseOfflineManifest(value: unknown): OfflineEventManifest {
     const seen = new Set<string>();
     for (const score of baseScores) {
         const key = JSON.stringify([score.teamId, score.roundId]);
-        if (seen.has(key) || !teams.some(t => t.id === score.teamId) || !rounds.some(r => r.id === score.roundId)) {
+        if (seen.has(key) || !teamIds.has(score.teamId) || !roundIds.has(score.roundId)) {
             fail();
         }
         seen.add(key);
@@ -456,26 +457,26 @@ export function calculateOfflineResults(manifest: { rounds: readonly OfflineRoun
 } {
     const rounds = [...manifest.rounds].sort((a, b) => a.position - b.position || a.id.localeCompare(b.id));
     const end = rounds.findIndex(r => r.id === throughRoundId);
-    if (end < 0) {
-        fail();
+    if (end < 0) fail();
+    const included = rounds.slice(0, end + 1);
+    const byTeam = new Map(manifest.teams.map(team => [team.id, new Map<string, OfflineScore>()]));
+    for (const score of scores) {
+        const cells = byTeam.get(score.teamId);
+        if (cells && !cells.has(score.roundId)) cells.set(score.roundId, score);
     }
-    const missing: {
-        teamId: string;
-        roundId: string;
-    }[] = [];
+    const missing: { teamId: string; roundId: string }[] = [];
     const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
     const totals = manifest.teams.map(team => {
         let total = 0;
-        for (const round of rounds.slice(0, end + 1)) {
-            const score = scores.find(score => score.teamId === team.id && score.roundId === round.id);
+        const cells = byTeam.get(team.id)!;
+        for (const round of included) {
+            const score = cells.get(round.id);
             if (!score || score.halfPoints === null) {
                 missing.push({ teamId: team.id, roundId: round.id });
             }
             else {
                 total += score.halfPoints;
-                if (!Number.isSafeInteger(total)) {
-                    fail();
-                }
+                if (!Number.isSafeInteger(total)) fail();
             }
         }
         return { id: team.id, teamName: team.name, halfPoints: total };
