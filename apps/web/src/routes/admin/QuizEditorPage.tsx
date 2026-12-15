@@ -45,6 +45,7 @@ import {
   updateQuizSlide,
 } from '../../features/editor/editorApi';
 import { getEditorQuiz } from '../../features/editor/editorRepository';
+import { warmSlideActionOnce } from '../../features/events/eventWarmup';
 import {
   buildSemanticQuizModel,
   insertionPositionForRound,
@@ -217,6 +218,9 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
   const leaving = nextLocation !== undefined && nextLocation.pathname !== pathname;
   const { can, currentUser, membership, loading: authLoading } = useAuth();
   const readOnly = !can('quiz.edit');
+  useEffect(() => {
+    if (quizId && !readOnly) void warmSlideActionOnce({ quizId });
+  }, [quizId, readOnly]);
   const driveEnabled = !readOnly && !authLoading && !!currentUser && membership?.role === 'owner' && can('users.manage') && can('quiz.media.upload');
   const [quiz, setQuiz] = useState<EditorQuiz | null>(null);
   const [practicing, setPracticing] = useState(false);

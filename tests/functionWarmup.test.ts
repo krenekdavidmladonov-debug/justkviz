@@ -36,6 +36,18 @@ test.each([null, undefined, [], true, 'warmup', {}, { warmup: false }, { warmup:
   expect(io).not.toHaveBeenCalled();
 });
 
+test('a slide warmup cannot bypass authentication or grant public access', async () => {
+  for (const [name, data] of [['goToSlide', { sessionId: 'live', warmup: true }], ['updateQuizSlide', { quizId: 'quiz', warmup: true }]] as const) {
+    const handler = vi.fn();
+    const operation = securedOnCall(name, { region: 'europe-west1' }, handler);
+    for (const payload of [data, { warmup: true }]) {
+      expect(isCallableWarmup(name, payload)).toBe(false);
+      await expect(operation.run({ data: payload } as Parameters<typeof operation.run>[0])).rejects.toMatchObject({ code: 'unauthenticated' });
+    }
+    expect(handler).not.toHaveBeenCalled();
+  }
+});
+
 test('the shared wrapper exposes a ping only for its four explicit operation names', async () => {
   const handler = vi.fn();
   const other = securedOnCall('deleteEvent', { region: 'europe-west1' }, handler);

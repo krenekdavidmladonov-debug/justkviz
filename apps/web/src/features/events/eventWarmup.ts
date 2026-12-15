@@ -28,21 +28,39 @@ async function pingPrint(): Promise<void> {
   if (!response.ok) throw new Error('Služba tisku není dostupná.');
   assertPing(await response.json());
 }
-/** An explicit retry may repeat these constant pings; no event identifier is sent. */
-export async function warmEventFunctions(): Promise<WarmupResult> {
+async function ping(name: string, resource?: { quizId: string } | { sessionId: string }) {
+  if (name === 'generatePrintArtifact') return pingPrint();
+  const call = httpsCallable(getFirebaseServices().functions, name, { timeout: timeoutMs });
+  assertPing((await call({ warmup: true, ...resource })).data);
+}
+
+/** Leave connections free for moderator controls during automatic preparation. */
+async function prepareEvents(batchSize: number): Promise<WarmupResult> {
   const names: WarmupFunction[] = [...callableNames, 'generatePrintArtifact'];
-  const attempts = await Promise.allSettled(names.map(async name => {
-    if (name === 'generatePrintArtifact') return pingPrint();
-    const response = await httpsCallable<{ warmup: true }, unknown>(getFirebaseServices().functions, name, { timeout: timeoutMs })({ warmup: true });
-    assertPing(response.data);
-  }));
+  const attempts: PromiseSettledResult<void>[] = [];
+  for (let i = 0; i < names.length; i += batchSize) {
+    attempts.push(...await Promise.allSettled(names.slice(i, i + batchSize).map(name => ping(name))));
+  }
   return {
     ready: names.filter((_, index) => attempts[index]?.status === 'fulfilled'),
     failed: names.filter((_, index) => attempts[index]?.status === 'rejected'),
   };
 }
+export function warmEventFunctions() {
+  return prepareEvents(callableNames.length + 1);
+}
+// Readiness is never used for authorization. A failed ping must not block a real change.
+const started = new Set<string>();
+export async function warmSlideActionOnce(resource: { quizId: string } | { sessionId: string }) {
+  const name = 'quizId' in resource ? 'updateQuizSlide' : 'goToSlide';
+  if (started.has(name)) return;
+  started.add(name);
+  try { await ping(name, resource); }
+  catch { started.delete(name); }
+}
+
 let automaticWarmup: Promise<WarmupResult> | undefined;
 /** Deduplicate StrictMode effects and later moderation mounts for this page lifetime. */
 export function warmEventFunctionsOnce(): Promise<WarmupResult> {
-  return automaticWarmup ??= warmEventFunctions();
+  return automaticWarmup ??= prepareEvents(3);
 }

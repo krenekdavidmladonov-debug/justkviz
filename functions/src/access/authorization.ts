@@ -152,6 +152,16 @@ export function securedOnCall<T>(name: string, options: CallableOptions, handler
     if (isCallableWarmup(name, request.data)) return warmupResponse() as T;
     await freshIdentity(request.auth);
     const member = await authorizeOperation(name, request);
+    // Unlike public health pings these requests require the normal resource permissions.
+    const scope = name === 'goToSlide' ? 'sessionId' : name === 'updateQuizSlide' ? 'quizId' : null;
+    const data = request.data as Record<string, unknown> | undefined;
+    if (scope && data?.warmup === true) {
+      if (Object.getPrototypeOf(data) !== Object.prototype || !Object.hasOwn(data, scope)
+        || !Object.hasOwn(data, 'warmup') || Reflect.ownKeys(data).length !== 2) {
+        throw new HttpsError('invalid-argument', 'Neplatný požadavek na přípravu.');
+      }
+      return warmupResponse() as T;
+    }
     return context.run({ name, request, member }, async () => {
       const result = await handler(request);
       await authorizeOperation(name, request);

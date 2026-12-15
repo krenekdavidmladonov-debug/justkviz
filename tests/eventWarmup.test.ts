@@ -10,6 +10,25 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fixture.fetch);
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+test('prepares saving and projection once each without sending a mutation or a slide', async () => {
+  const { warmSlideActionOnce } = await import('../apps/web/src/features/events/eventWarmup');
+  for (let i = 0; i < 2; i++) {
+    await warmSlideActionOnce({ quizId: 'q' });
+    await warmSlideActionOnce({ sessionId: 's' });
+  }
+  expect(fixture.invoke.mock.calls).toEqual([
+    ['updateQuizSlide', { quizId: 'q', warmup: true }, { timeout: 15000 }],
+    ['goToSlide', { sessionId: 's', warmup: true }, { timeout: 15000 }],
+  ]);
+});
+
+test('a failed preparation does not block a future attempt', async () => {
+  const { warmSlideActionOnce } = await import('../apps/web/src/features/events/eventWarmup');
+  fixture.invoke.mockRejectedValueOnce(new Error('offline'));
+  await warmSlideActionOnce({ quizId: 'q' });
+  await warmSlideActionOnce({ quizId: 'q' });
+  expect(fixture.invoke).toHaveBeenCalledTimes(2);
+});
 test('warms exactly six services with no event, revision, answer or referee capability', async () => {
   vi.stubEnv('VITE_FIREBASE_FUNCTIONS_EMULATOR_PORT', '5301');
   const { warmEventFunctions } = await import('../apps/web/src/features/events/eventWarmup');
@@ -36,6 +55,8 @@ test('automatic moderation warmup is once per page lifetime while the button can
   const { warmEventFunctions, warmEventFunctionsOnce } = await import('../apps/web/src/features/events/eventWarmup');
   const first = warmEventFunctionsOnce(), second = warmEventFunctionsOnce();
   expect(first).toBe(second);
+  expect(fixture.invoke).toHaveBeenCalledTimes(3);
+  expect(fixture.fetch).not.toHaveBeenCalled();
   await first; await warmEventFunctionsOnce();
   expect(fixture.invoke).toHaveBeenCalledTimes(5); expect(fixture.fetch).toHaveBeenCalledTimes(1);
   await warmEventFunctions();

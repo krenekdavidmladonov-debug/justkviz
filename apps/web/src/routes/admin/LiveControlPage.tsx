@@ -1,4 +1,4 @@
-import { warmEventFunctionsOnce } from '../../features/events/eventWarmup';
+import { warmEventFunctionsOnce, warmSlideActionOnce } from '../../features/events/eventWarmup';
 import { EventNightControls, type EventNightNavigation } from '../../features/live/EventNightControls';
 import { visibleSlidePosition } from '@filmovy-kviz/quiz-domain';
 import { FirebaseError } from 'firebase/app';
@@ -95,8 +95,11 @@ function loadingError(area: 'session' | 'slides'): HumanErrorValue {
 const noSlides: readonly LiveControlSlide[] = [];
 
 export function LiveControlPage() {
-  useEffect(() => { void warmEventFunctionsOnce().catch(() => undefined); }, []);
   const { sessionId } = useParams<{ sessionId: string }>();
+  useEffect(() => {
+    if (sessionId) void warmSlideActionOnce({ sessionId });
+    void warmEventFunctionsOnce();
+  }, [sessionId]);
   const routeSearch = useLocation().search;
   return <LiveSessionControl key={sessionId} sessionId={sessionId} routeSearch={routeSearch} />;
 }
