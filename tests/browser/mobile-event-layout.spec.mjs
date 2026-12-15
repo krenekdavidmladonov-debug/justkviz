@@ -7,7 +7,7 @@ import { editorIdentity } from '../e2e/editor-identity.mjs';
 import { requireFullEmulatorEnvironment } from '../../tools/local-emulator-environment.mjs';
 
 for (const viewport of [{ width: 375, height: 667 }, { width: 1280, height: 720 }]) {
-  test('event team workflow and strict page width at ' + viewport.width, async ({ page, context, baseURL }) => {
+  test('event team workflow and strict page width at ' + viewport.width, async ({ page, context, baseURL, browser }) => {
     const env = requireFullEmulatorEnvironment(process.env, 'Mobile event layout');
     const ports = { '9099': env.authEndpoint, '8080': env.firestoreEndpoint, '5001': env.functionsEndpoint };
     const localUrl = value => {
@@ -158,6 +158,33 @@ for (const viewport of [{ width: 375, height: 667 }, { width: 1280, height: 720 
           .getByRole('link', { name: 'Přihlásit tým', exact: true }).click();
         await expect(page).toHaveURL(publicUrl);
         await expect(teamName).toBeInViewport({ ratio: 1 });
+        const visitor = await browser.newPage({ viewport });
+        try {
+          let dropped = false;
+          await visitor.route('**/*', async route => {
+            const url = localUrl(route.request().url());
+            if (!url) return route.abort();
+            if (!dropped && url.endsWith('/createEventRegistration') && route.request().method() === 'POST') {
+              const response = await route.fetch({ url });
+              expect(response.ok()).toBe(true);
+              dropped = true;
+              return route.abort('failed');
+            }
+            return route.continue({ url });
+          });
+          await visitor.goto(scannedUrl);
+          const name = visitor.getByLabel('Název týmu');
+          await name.fill('Syntetický tým po výpadku');
+          await visitor.getByLabel('E-mail').fill('retry@example.test');
+          const submit = visitor.getByRole('button', { name: 'Přihlásit tým', exact: true });
+          await submit.click();
+          await expect(visitor.getByRole('alert')).toContainText('se stejnými údaji');
+          expect(dropped).toBe(true);
+          await expect(name).not.toBeEditable();
+          await submit.click();
+          await expect(visitor.getByRole('link', { name: 'Spravovat registraci' })).toBeVisible();
+          expect((await identity.db.collection('events/' + eventId + '/registrations').get()).size).toBe(2);
+        } finally { await visitor.close(); }
       }
       expect(errors).toEqual([]);
     } finally {
