@@ -307,6 +307,30 @@ test('quiz metadata and round title survive selection, and invalid inactive cont
   } finally { await f.identity.dispose(); }
 });
 
+test('a partial answer link and time survive closing the section and switching questions', async ({ page }) => {
+  const f = await fixture(page);
+  try {
+    await select(page, 0);
+    const section = page.locator('details[data-preflight-field="answerYoutubeClip"]');
+    const url = page.getByLabel('Odkaz na ukázku odpovědi');
+    const start = page.getByLabel('Začátek ukázky odpovědi');
+    await section.locator('summary').click();
+    await url.fill('https://youtu.be/draft');
+    await start.fill('0:0');
+    await section.locator('summary').click();
+    await expect(url).toHaveCount(0);
+    await section.locator('summary').click();
+    await expect(url).toHaveValue('https://youtu.be/draft');
+    await select(page, 1);
+    await select(page, 0);
+    if (!await url.isVisible()) await section.locator('summary').click();
+    await expect(url).toHaveValue('https://youtu.be/draft');
+    await expect(start).toHaveValue('0:0');
+    await expect(section.getByRole('alert')).toBeVisible();
+    expect((await f.root.collection('slides').doc('a').get()).data().answerYoutubeClip).toBeUndefined();
+  } finally { await f.identity.dispose(); }
+});
+
 test('discarding a new question from the header removes the temporary draft', async ({ page }) => {
   const f = await fixture(page);
   try {

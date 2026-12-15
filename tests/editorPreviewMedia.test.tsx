@@ -183,6 +183,15 @@ test('answer clip authoring retains decimal seconds and resets after discarding 
   expect(inputs().map(input => input.value)).toEqual(['https://youtu.be/answer12345', '6.125', '12.875']);
   await fill(inputs()[0]!, 'answer12345');
   expect((change.mock.lastCall![0] as typeof original).answerYoutubeClip.videoId).toBe('');
+  await renderField(change.mock.lastCall![0] as typeof original);
+  await fill(inputs()[1]!, '0:0');
+  const incomplete = change.mock.lastCall![0] as typeof original;
+  await act(async () => root.render(null));
+  await renderField(incomplete);
+  expect(inputs().map(input => input.value)).toEqual(['answer12345', '0:0', '12.875']);
+  expect(host.querySelector('[role=alert]')).not.toBeNull();
+  await renderField(original);
+  expect(inputs().map(input => input.value)).toEqual(['https://youtu.be/answer12345', '6.125', '12.875']);
 });
 
 
