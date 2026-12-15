@@ -9,7 +9,7 @@ import { liveNavigationDirection } from '../live/navigationKeys';
 export function practiceSlides(quiz: EditorQuiz): readonly EditorSlide[] {
   // Rehearse the same persisted stream consumed by snapshots and live sessions.
   // Missing system sections and manually authored agendas must stay unchanged.
-  return [...quiz.slides].filter(slide => !(slide.hidden === true && canHideInfoSlide(slide))).sort((a, b) => a.position - b.position);
+  return quiz.slides.filter(slide => !(slide.hidden === true && canHideInfoSlide(slide))).sort((a, b) => a.position - b.position);
 }
 
 /** Private in-memory rehearsal. No session, channel, persistence or public URL. */
@@ -46,7 +46,8 @@ export function QuizPractice({ quiz, onClose }: { quiz: EditorQuiz; onClose: () 
   const type = semanticQuestionType(slide);
   const showAnswer = original.kind === 'recap' ? slide.isQuestion : answer;
   const originalSource = showAnswer && originalVideo ? originalYoutubeSource(slide) : undefined;
-  const roundNumber = useMemo(() => buildSemanticQuizModel(quiz).rounds.find(round => round.id === slide.roundId)?.position, [quiz, slide.roundId]);
+  const rounds = useMemo(() => buildSemanticQuizModel(quiz).rounds, [quiz]);
+  const roundNumber = rounds.find(round => round.id === slide.roundId)?.position;
   const renderedSlide = useMemo(() => ({
     ...slide,
     ...(roundNumber === undefined ? {} : { roundNumber }),

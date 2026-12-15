@@ -520,7 +520,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
       roundId: selectedRoundForDraft?.id, pendingCreate,
     };
     for (const [key, entry] of Object.entries(entries)) {
-      const persisted = quiz.slides.find(slide => slide.id === entry.draft?.id);
+      const persisted = entry.draft ? semantic.slideById.get(entry.draft.id) : undefined;
       if (entry.dirtySlide && entry.draft?.isQuestion && (entry.draft.authoringStatus !== 'draft' || validateQuestion(entry.draft).some(issue => issue.code === 'ANSWER_YOUTUBE_INVALID'))
         && hasSaveBlockingIssues(entry.draft, persisted, !can('quiz.answers.read'))) {
         setParked(entries); setSelectedKey(key); setShowReadiness(true);
@@ -879,6 +879,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
   const structuralDisabled = editingDisabled || saving || dirty || uploading;
   const deletionDisabled = structuralDisabled || !can('quiz.delete');
   const deletionReason = readOnly || !can('quiz.delete') ? 'Smazání vyžaduje oprávnění upravovat a mazat obsah kvízu.' : structureRefreshPending ? 'Nejprve načtěte aktuální pořadí.' : dirty ? 'Nejprve uložte nebo zahoďte rozepsané změny.' : uploading ? 'Nejprve dokončete nahrávání média.' : saving ? 'Právě probíhá změna kvízu.' : undefined;
+  const addRound = () => void mutate(current => createQuizRound(current.id, current.revision, `${buildSemanticQuizModel(current).rounds.length + 1}. kolo`), undefined, true);
   const navigationAsDraft = draft?.isQuestion === true && (draft.authoringStatus === 'draft' || hasSaveBlockingIssues(draft, semantic.slideById.get(draft.id), !can('quiz.answers.read')));
 
   return (
@@ -997,9 +998,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
           onDeleteRound={round => { setError(null); setRemoveRound(round); }}
           onSelect={select}
           onInsert={insertItem}
-          onAddRound={() => {
-            void mutate(current => createQuizRound(current.id, current.revision, `${buildSemanticQuizModel(current).rounds.length + 1}. kolo`), undefined, true);
-          }}
+          onAddRound={addRound}
         />
 
         <main className="round-editor-content editor-panel-content">
@@ -1012,7 +1011,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
               onTitle={title => changeSettings({ title })}
               onDescription={description => changeSettings({ description })} />
           )}
-          {selectedKey === 'quiz' && quiz.slides.length === 0 && <div className="editor-get-started"><button type="button" className="primary-button" disabled={editingDisabled || saving || uploading} onClick={() => void mutate(current => createQuizRound(current.id, current.revision, `${buildSemanticQuizModel(current).rounds.length + 1}. kolo`), undefined, true)}>Přidat první kolo</button><p className="field-help">Do kola pak přidáte otázky. Další nastavení můžete nechat na později.</p></div>}
+          {selectedKey === 'quiz' && quiz.slides.length === 0 && <div className="editor-get-started"><button type="button" className="primary-button" disabled={editingDisabled || saving || uploading} onClick={addRound}>Přidat první kolo</button><p className="field-help">Do kola pak přidáte otázky. Další nastavení můžete nechat na později.</p></div>}
           {selectedKey === 'quiz' && <EditorDisclosure title="Vzhled celého kvízu" busy={uploading}>{() => <SlideDesignFields lockLayout scope="quiz" value={defaultDesign} disabled={editingDisabled || saving || uploading} onChange={defaultDesign => changeSettings({ defaultDesign })} />}</EditorDisclosure>}
           {selectedKey === 'quiz' && <EditorDisclosure title="Tiskové materiály" busy={uploading}>{() => <PrintTemplateFields quizId={quiz.id} value={printTemplate} disabled={editingDisabled || saving || uploading} onChange={printTemplate => changeSettings({ printTemplate })} />}</EditorDisclosure>}
           {selectedTemplate && <section className="editor-form-stack">

@@ -1,5 +1,5 @@
 import { GuideLink } from '../../ui/GuideLink';
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { directMediaKind, originalYoutubeSource, parseQuizAsset, visibleSlidePosition } from '@filmovy-kviz/quiz-domain';
 
@@ -119,11 +119,10 @@ export function LiveModeratorView({
   const finalActive = session.finalReveal?.visible === true;
   const nextBlocked = finalActive && session.finalReveal?.mode !== 'table';
   const ended = session.status === 'ended';
-  usePrivateMediaReferencesPrefetch(
-    currentSlide ? nextPrivateLiveMediaReferences(session.quizId, slides, currentSlide.id) : [],
-    !offlineTools && !ended && !session.interimResults && !finalActive,
-    session.sessionId,
-  );
+  const prefetch = !offlineTools && !ended && !session.interimResults && !finalActive;
+  const references = useMemo(() => prefetch && currentSlide ? nextPrivateLiveMediaReferences(session.quizId, slides, currentSlide.id) : [],
+    [prefetch, session.quizId, slides, currentSlide]);
+  usePrivateMediaReferencesPrefetch(references, prefetch, session.sessionId);
   const source = session.interimResults || session.finalReveal?.visible ? undefined : liveMediaSource(presentedSlide);
   const offerAnswerClip = !ended && !session.interimResults && !finalActive && session.answerRevealed
     && presentedSlide?.isQuestion && (presentedSlide.answerYoutubeClip || answerVideoAvailable) && onPlayAnswerClip;

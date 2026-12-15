@@ -1,24 +1,28 @@
-import { useContext, useEffect } from 'react';
+import { useContext, useEffect, useMemo } from 'react';
 import { canHideInfoSlide, isSafeHttpUrl, parseQuizAsset, resolveLegacySlideAppearance, resolveSlideDesign, type EditorQuiz, type EditorSlide } from '@filmovy-kviz/quiz-domain';
 import { readQuizMediaBlob } from './mediaApi';
 import { quizMediaBlobCache } from './mediaBlobCache';
 import { SnapshotMediaContext } from './SnapshotMediaContext';
 import type { LiveControlSlide } from '../live/types';
 
-function promptReferences(quiz: EditorQuiz, slide: EditorSlide): string[] {
-  const round = quiz.slides.find(item => item.roundId === slide.roundId && ['round', 'roundheader', 'round-header', 'section'].includes(item.kind))
-    ?? quiz.slides.find(item => item.roundId === slide.roundId && item.kind === 'intro' && !item.isQuestion);
-  const design = resolveSlideDesign(quiz.defaultDesign, round?.design, slide.design);
-  // Deliberately excludes clips, answerImage, answerDesign, and legacy answer media.
-  return [slide.questionImage, design.backgroundImage ?? resolveLegacySlideAppearance(quiz.defaultAppearance, slide).backgroundImage, design.showLogo === false ? '' : design.logoImage ?? '']
-    .filter(reference => isSafeHttpUrl(reference) || parseQuizAsset(reference)?.quizId === quiz.id);
-}
-
-/** Give each adjacent direction a slot before loading a second image from one slide. */
-function adjacentReferences<T>(slides: readonly T[], index: number, references: (slide: T) => readonly string[]): readonly string[] {
+/** Only prompt images from private editor/moderator state, never clips or answer fields. */
+function adjacentReferences(quizId: string, allSlides: readonly (EditorSlide | LiveControlSlide)[], currentSlideId: string, quiz?: EditorQuiz): readonly string[] {
+  const slides = allSlides.filter(slide => !(slide.hidden === true && canHideInfoSlide(slide))).sort((a, b) => a.position - b.position);
+  const index = slides.findIndex(slide => slide.id === currentSlideId);
+  if (index < 0) return [];
+  const scope = quiz?.slides ?? slides;
+  const references = (slide: EditorSlide | LiveControlSlide) => {
+    const round = scope.find(item => item.roundId === slide.roundId && ['round', 'roundheader', 'round-header', 'section'].includes(item.kind))
+      ?? scope.find(item => item.roundId === slide.roundId && item.kind === 'intro' && !item.isQuestion);
+    const design = resolveSlideDesign(quiz?.defaultDesign, round?.design, slide.design);
+    const background = design.backgroundImage ?? (quiz ? resolveLegacySlideAppearance(quiz.defaultAppearance, slide).backgroundImage : slide.backgroundImage);
+    return [slide.questionImage, background, design.showLogo === false ? undefined : design.logoImage]
+      .filter((ref): ref is string => typeof ref === 'string' && ref !== '' && (isSafeHttpUrl(ref) || parseQuizAsset(ref)?.quizId === quizId));
+  };
+  // Give each direction a slot before loading a second image from one slide.
   const current = new Set(references(slides[index]!));
   const neighbours = [slides[index + 1], slides[index - 1], slides[index + 2], slides[index - 2]]
-    .filter((slide): slide is T => slide !== undefined)
+    .filter(slide => slide !== undefined)
     .map(slide => references(slide).filter(reference => !current.has(reference)));
   const result = new Set<string>();
   for (let image = 0; image < 2; image++) {
@@ -32,27 +36,12 @@ function adjacentReferences<T>(slides: readonly T[], index: number, references: 
 }
 
 export function nextPrivateMediaReferences(quiz: EditorQuiz, currentSlideId: string): readonly string[] {
-  const slides = [...quiz.slides].filter(slide => !(slide.hidden === true && canHideInfoSlide(slide))).sort((a, b) => a.position - b.position);
-  const index = slides.findIndex(slide => slide.id === currentSlideId);
-  if (index < 0) return [];
-  return adjacentReferences(slides, index, slide => promptReferences(quiz, slide));
+  return adjacentReferences(quiz.id, quiz.slides, currentSlideId, quiz);
 }
 
 /** Private moderator only; never called by public/projector clients. */
 export function nextPrivateLiveMediaReferences(quizId: string, slides: readonly LiveControlSlide[], currentSlideId: string): readonly string[] {
-  const visible = [...slides].filter(slide => !(slide.hidden === true && canHideInfoSlide(slide))).sort((a, b) => a.position - b.position);
-  const index = visible.findIndex(slide => slide.id === currentSlideId);
-  if (index < 0) return [];
-  const references = (slide: LiveControlSlide) => {
-    const round = visible.find(item => item.roundId === slide.roundId && ['round', 'roundheader', 'round-header', 'section'].includes(item.kind))
-      ?? visible.find(item => item.roundId === slide.roundId && item.kind === 'intro' && !item.isQuestion);
-    const design = resolveSlideDesign(undefined, round?.design, slide.design);
-    // Image lookahead only; clips must not occupy the idle queue ahead of image reads.
-    // No answer image/design or answer-role media.
-    return [slide.questionImage, design.backgroundImage ?? slide.backgroundImage, design.showLogo === false ? '' : design.logoImage]
-      .filter((reference): reference is string => typeof reference === 'string' && (isSafeHttpUrl(reference) || parseQuizAsset(reference)?.quizId === quizId));
-  };
-  return adjacentReferences(visible, index, references);
+  return adjacentReferences(quizId, slides, currentSlideId);
 }
 
 /** Use the same browser image cache as AssetImage, without requiring cross-origin fetch access. */
@@ -74,8 +63,29 @@ function preloadHttpImage(reference: string, signal: AbortSignal): Promise<void>
 
 /** Private editor/rehearsal only. */
 export function usePrivateMediaPrefetch(quiz: EditorQuiz | null, currentSlideId: string | undefined, enabled: boolean, accessKey: string): void {
-  const references = quiz && currentSlideId ? nextPrivateMediaReferences(quiz, currentSlideId) : [];
+  const references = useMemo(() => enabled && quiz && currentSlideId ? nextPrivateMediaReferences(quiz, currentSlideId) : [],
+    [enabled, quiz, currentSlideId]);
   usePrivateMediaReferencesPrefetch(references, enabled, accessKey);
+}
+
+function schedulePrefetch(references: string, delay: number, read: (reference: string, signal: AbortSignal) => Promise<unknown>) {
+  const abort = new AbortController();
+  const timer = window.setTimeout(() => {
+    void (async () => {
+      await quizMediaBlobCache.waitForPendingReads();
+      for (const reference of references.split('\n')) {
+        if (abort.signal.aborted) return;
+        const request = new AbortController();
+        const cancel = () => request.abort();
+        abort.signal.addEventListener('abort', cancel, { once: true });
+        const timeout = window.setTimeout(cancel, 15000);
+        try { await read(reference, request.signal); }
+        catch { /* Speculative failures must not interrupt visible reads. */ }
+        finally { window.clearTimeout(timeout); abort.signal.removeEventListener('abort', cancel); }
+      }
+    })();
+  }, delay);
+  return () => { window.clearTimeout(timer); abort.abort(); };
 }
 
 /** At most two prompt images, fetched sequentially after visible reads settle. */
@@ -84,26 +94,8 @@ export function usePrivateMediaReferencesPrefetch(candidates: readonly string[],
   const references = [...new Set(candidates)].slice(0, 2).join('\n');
   useEffect(() => {
     if (!enabled || !references) return;
-    const abort = new AbortController();
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        await quizMediaBlobCache.waitForPendingReads();
-        for (const reference of references.split('\n')) {
-          if (abort.signal.aborted) return;
-          const request = new AbortController();
-          const cancel = () => request.abort();
-          abort.signal.addEventListener('abort', cancel, { once: true });
-          const timeout = window.setTimeout(cancel, 15000);
-          try {
-            if (isSafeHttpUrl(reference)) await preloadHttpImage(reference, request.signal);
-            else await readQuizMediaBlob(reference, request.signal, undefined, snapshotId);
-          }
-          catch { /* Speculative failures must not interrupt editing; visible reads show their own retry. */ }
-          finally { window.clearTimeout(timeout); abort.signal.removeEventListener('abort', cancel); }
-        }
-      })();
-    }, 900);
-    return () => { window.clearTimeout(timer); abort.abort(); };
+    return schedulePrefetch(references, 900, (reference, signal) => isSafeHttpUrl(reference)
+      ? preloadHttpImage(reference, signal) : readQuizMediaBlob(reference, signal, undefined, snapshotId));
   }, [accessKey, enabled, references, snapshotId]);
 }
 
@@ -112,22 +104,6 @@ export function usePublicMediaPrefetch(sessionId: string | undefined, references
   const candidates = [...new Set(references)].slice(0, 9).join('\n');
   useEffect(() => {
     if (!enabled || !sessionId || !candidates) return;
-    const abort = new AbortController();
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        await quizMediaBlobCache.waitForPendingReads();
-        for (const reference of candidates.split('\n')) {
-          if (abort.signal.aborted) return;
-          const request = new AbortController();
-          const cancel = () => request.abort();
-          abort.signal.addEventListener('abort', cancel, { once: true });
-          const timeout = window.setTimeout(cancel, 15000);
-          try { await readQuizMediaBlob(reference, request.signal, sessionId); }
-          catch { /* Current-publication gateway denial is never replaced with private reads. */ }
-          finally { window.clearTimeout(timeout); abort.signal.removeEventListener('abort', cancel); }
-        }
-      })();
-    }, 300);
-    return () => { window.clearTimeout(timer); abort.abort(); };
+    return schedulePrefetch(candidates, 300, (reference, signal) => readQuizMediaBlob(reference, signal, sessionId));
   }, [sessionId, candidates, enabled]);
 }

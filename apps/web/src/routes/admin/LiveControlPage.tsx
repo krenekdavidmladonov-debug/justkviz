@@ -284,11 +284,9 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
 
   const slideIndex = useMemo(() => indexSlidesByPosition(slides), [slides]);
   const currentSlide = session ? slideIndex.get(session.currentSlidePosition) : undefined;
-  const presentedSlide = useMemo(() => (
-    session?.presentationMode === 'recap' && session.recapQuestionPosition
-      ? slideIndex.get(session.recapQuestionPosition)
-      : currentSlide
-  ), [currentSlide, session?.presentationMode, session?.recapQuestionPosition, slideIndex]);
+  const presentedSlide = session?.presentationMode === 'recap' && session.recapQuestionPosition
+    ? slideIndex.get(session.recapQuestionPosition)
+    : currentSlide;
   const recap = useMemo(() => currentSlide?.kind.toLowerCase() === 'recap'
     ? recapQuestionChoices(currentSlide, slides) : [], [currentSlide, slides]);
   const projectorUrl = useMemo(() => sessionId
