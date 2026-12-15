@@ -1,6 +1,6 @@
 import { loadPublicEvent } from '../features/events/publicEventRead';
 import { PrivacyPage } from '../routes/PrivacyPage';
-import { lazyAdminRoute } from './lazyAdminRoute';
+import { lazyAdminRoute, loadEditor } from './lazyAdminRoute';
 import { lazy, Suspense } from 'react';
 import { createBrowserRouter, useMatches, type RouteObject } from 'react-router-dom';
 
@@ -48,7 +48,7 @@ const sessionRoutes: RouteObject[] = [
     HydrateFallback: AdminLoading,
     children: [
       { path: 'live/:sessionId', lazy: lazyAdminRoute(() => import('../routes/admin/LiveControlPage').then(module => module.LiveControlPage), ['event.live']) },
-      { path: 'quizzes/:quizId/edit', lazy: lazyAdminRoute(() => import('../routes/admin/QuizEditorPage').then(module => module.QuizEditorPage), ['quiz.read']) },
+      { path: 'quizzes/:quizId/edit', lazy: lazyAdminRoute(loadEditor, ['quiz.read']) },
       {
         lazy: async () => ({ Component: (await import('../app/AdminShell')).AdminShell }),
         children: [

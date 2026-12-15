@@ -1,3 +1,4 @@
+import { editorLinkEvents } from '../../app/lazyAdminRoute';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../auth/AuthProvider';
 import { compactDashboardEvents, compactEventCountdown } from '../../features/dashboard/compactDashboard';
@@ -50,7 +51,7 @@ export function AdminPage() {
       {quizError ? <div className="dashboard-inline-error" role="alert"><span>Kvízy se nepodařilo načíst.</span><button type="button" className="quiet-button" onClick={() => void load()}>Zkusit znovu</button></div>
         : drafts.length > 0 ? <div className="dashboard-draft-grid">{drafts.map(quiz => <article className="dashboard-draft-card" key={quiz.id}>
           <h3>{quiz.title}</h3><p className="card-meta">Upraveno {formatQuizDate(quiz.updatedAt)}</p>
-          <Link to={`/admin/quizzes/${encodeURIComponent(quiz.id)}${can('quiz.edit') ? '/edit' : ''}`}>{can('quiz.edit') ? 'Pokračovat v úpravách' : 'Otevřít detail'} <span aria-hidden="true">→</span></Link>
+          <Link {...(can('quiz.edit') ? editorLinkEvents : {})} to={`/admin/quizzes/${encodeURIComponent(quiz.id)}${can('quiz.edit') ? '/edit' : ''}`}>{can('quiz.edit') ? 'Pokračovat v úpravách' : 'Otevřít detail'} <span aria-hidden="true">→</span></Link>
         </article>)}</div> : <p className="dashboard-drafts-empty">Žádné rozpracované kvízy.</p>}
     </section>}
 
