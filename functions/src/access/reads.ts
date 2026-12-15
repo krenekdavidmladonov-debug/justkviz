@@ -103,8 +103,14 @@ export const readAccessData = onCall({ region: 'europe-west1', cors: true, maxIn
     if (['editor', 'quiz', 'quizSlides', 'mediaAssets'].includes(String(data.operation))) {
       const quizId = id(data.quizId), resource: Resource = { kind: 'quiz', id: quizId };
       const member = await authorize(request.auth, ['quiz.read'], resource, tx);
-      const ref = db().doc(`quizzes/${quizId}`), root = stored(await tx.get(ref));
-      const slides = await tx.get(ref.collection('slides').orderBy('position').limit(401));
+      const ref = db().doc(`quizzes/${quizId}`);
+      const [quiz, slides, rounds] = await Promise.all([
+        tx.get(ref),
+        tx.get(ref.collection('slides').orderBy('position').limit(401)),
+        data.operation === 'editor' || data.operation === 'quiz'
+          ? tx.get(ref.collection('rounds').orderBy('position').limit(401)).then(snapshot => snapshot.docs) : [],
+      ]);
+      const root = stored(quiz);
       if (slides.size > 400) throw new HttpsError('resource-exhausted', 'Kvíz je příliš velký.');
       const mapped = slides.docs.map(d => slideView(d.id, d.data(), member.permissions.includes('quiz.answers.read'), member.permissions.includes('quiz.notes.read')));
       if (data.operation === 'quizSlides') return wire(mapped);
@@ -115,11 +121,10 @@ export const readAccessData = onCall({ region: 'europe-west1', cors: true, maxIn
         const visibleSources = new Set([normalizePrintTemplate(root.printTemplate).logoImage, defaults.backgroundImage, defaults.logoImage, templates.interim?.design?.backgroundImage, templates.interim?.design?.logoImage, templates.final?.design?.backgroundImage, templates.final?.design?.logoImage, ...mapped.flatMap(s => [s.backgroundImage, s.questionImage, s.answerImage, s.mediaSource, s.design?.backgroundImage, s.design?.logoImage, s.answerDesign?.backgroundImage, s.answerDesign?.logoImage, ...s.media.map(m => m.source)])]);
         return wire(assets.docs.filter(d => member.permissions.includes('quiz.answers.read') || visibleSources.has(quizAssetReference(quizId, d.id))).map(d => ({ id: d.id, data: pick(d.data(), ['quizId', 'assetId', 'kind', 'contentType', 'size', 'status', 'createdBy', 'createdAt', 'generation']) })));
       }
-      const rounds = await tx.get(ref.collection('rounds').orderBy('position').limit(401));
-      const titles = new Map(rounds.docs.map(d => [d.id, String(d.data().title ?? '')]));
-      if (data.operation === 'editor') return wire({ ...mapEditorQuiz(quizId, root, mapped.map(s => s.roundTitle !== undefined || !s.roundId ? s : { ...s, roundTitle: titles.get(s.roundId) })), scoringRounds: scoringRoundsFromSlides(mapped, rounds.docs.map(row => row.id)) });
+      const titles = new Map(rounds.map(d => [d.id, String(d.data().title ?? '')]));
+      if (data.operation === 'editor') return wire({ ...mapEditorQuiz(quizId, root, mapped.map(s => s.roundTitle !== undefined || !s.roundId ? s : { ...s, roundTitle: titles.get(s.roundId) })), scoringRounds: scoringRoundsFromSlides(mapped, rounds.map(row => row.id)) });
       const roundViews = [];
-      for (const round of rounds.docs) {
+      for (const round of rounds) {
         const questions = await tx.get(round.ref.collection('questions').orderBy('position').limit(401));
         roundViews.push({ id: round.id, data: pick(round.data(), roundFields), questions: questions.docs.map(q => ({ id: q.id, data: pick(q.data(), ['prompt', 'type', 'position']) })) });
       }

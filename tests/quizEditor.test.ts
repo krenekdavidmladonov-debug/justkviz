@@ -6,6 +6,7 @@ import { QuizEditorError } from '../functions/src/editor/errors';
 import {
   applyKnownSlideUpdate,
   assertRevision,
+  changedSlides,
   hasQuizScopedMedia,
   mergeEditorMedia,
   quizCreationIdentity,
@@ -139,6 +140,20 @@ describe('bounded slide design authoring', () => {
 });
 
 describe('quiz editor lossless model', () => {
+  test('only new or changed slide documents need a write after normalization', () => {
+    const stored = Array.from({ length: 62 }, (_, i) => ({
+      id: String(i), data: { position: i + 1, text: 'Original', options: ['A'], legacy: { keep: true } },
+    }));
+    const next = structuredClone(stored);
+    next[20]!.data.text = 'Edited';
+    expect(changedSlides(stored, next).map(s => s.id)).toEqual(['20']);
+    next[0]!.data.options = ['Updated agenda'];
+    next[1]!.data.position = 63;
+    next[2]!.data.legacy.keep = false;
+    next.push({ id: 'new', data: { ...stored[1]!.data } });
+    expect(changedSlides(stored, next).map(s => s.id)).toEqual(['0', '1', '2', '20', 'new']);
+  });
+
   test.each([
     { kind: 'audio', source: 'https://example.test/audio.mp3' },
     { kind: 'video', source: 'https://example.test/video.mp4' },

@@ -21,6 +21,7 @@ import { QuizEditorError } from './errors.js';
 import {
   applyKnownSlideUpdate,
   assertRevision,
+  changedSlides,
   createSlideData,
   duplicateSlideData,
   isQuestionKind,
@@ -196,28 +197,32 @@ function storedRoundName(members: readonly StoredEditorSlide[]): string | undefi
   return members.map(slide => slide.data.roundTitle).find((name): name is string => typeof name === 'string' && !!name.trim()) ?? heading;
 }
 
-function orderedWithPositions(slides: readonly StoredEditorSlide[]): readonly StoredEditorSlide[] {
-  const positioned: StoredEditorSlide[] = slides.map((slide, index) => ({
-    id: slide.id,
-    data: { ...slide.data, position: index + 1 },
-  }));
-  const groups = new Map<string, typeof positioned>();
-  for (const slide of positioned) {
+function slidesByRound(slides: readonly StoredEditorSlide[]) {
+  const groups = new Map<string, StoredEditorSlide[]>();
+  for (const slide of slides) {
     const roundId = slideRoundId(slide);
     if (roundId === undefined) continue;
     const group = groups.get(roundId) ?? [];
     group.push(slide);
     groups.set(roundId, group);
   }
-  for (const group of groups.values()) {
-    const questions = group.filter((slide) => slide.data.isQuestion === true);
+  return groups;
+}
+
+function orderedWithPositions(slides: readonly StoredEditorSlide[]): readonly StoredEditorSlide[] {
+  const positioned = slides.map((slide, index) => ({
+    id: slide.id,
+    data: { ...slide.data, position: index + 1 },
+  }));
+  for (const group of slidesByRound(positioned).values()) {
+    const count = group.filter(slide => slide.data.isQuestion === true).length;
     const roundTitle = storedRoundName(group);
+    let number = 0;
     group.forEach((slide) => {
       if (roundTitle !== undefined) slide.data.roundTitle = roundTitle;
-      const questionIndex = questions.findIndex((question) => question.id === slide.id);
-      if (questionIndex >= 0) {
-        slide.data.questionNumber = questionIndex + 1;
-        slide.data.questionCount = questions.length;
+      if (slide.data.isQuestion === true) {
+        slide.data.questionNumber = ++number;
+        slide.data.questionCount = count;
       } else {
         delete slide.data.questionNumber;
         delete slide.data.questionCount;
@@ -234,18 +239,9 @@ function derivedPresentation(data: Record<string, unknown>): Record<string, unkn
 function writeDerivedState(
   transaction: Transaction,
   state: Pick<QuizState, 'quizRef' | 'slides'>,
-  slides: readonly StoredEditorSlide[],
+  groups: ReturnType<typeof slidesByRound>,
 ): void {
   const storedRoundIds = new Set(state.slides.map(slideRoundId).filter((value): value is string => value !== undefined));
-  const groups = new Map<string, StoredEditorSlide[]>();
-  for (const slide of slides) {
-    const roundId = slideRoundId(slide);
-    if (roundId === undefined) continue;
-    const group = groups.get(roundId) ?? [];
-    group.push(slide);
-    groups.set(roundId, group);
-  }
-
   let roundPosition = 0;
   for (const [roundId, group] of groups) {
     roundPosition += 1;
@@ -314,16 +310,16 @@ function writeSlideDocuments(
     const model = buildSemanticQuizModel({ id: state.quizRef.id, title: '', description: '', revision: state.revision, slideCount: slides.length, roundCount: 0, questionCount: 0, slides: mapped });
     slides = slides.map(slide => slide.data.automaticAgenda === true ? { ...slide, data: { ...slide.data, options: generatedAgendaOptions(model.rounds, mapped) } } : slide);
   }
-  const derivedRoundIds = new Set(slides.map(slideRoundId).filter((value): value is string => value !== undefined));
+  const groups = slidesByRound(slides);
   const derivedQuestions = slides.filter((slide) => slide.data.isQuestion === true && slideRoundId(slide) !== undefined).length;
-  const estimatedWrites = slides.length + derivedQuestions + derivedRoundIds.size + 3;
+  const estimatedWrites = slides.length + derivedQuestions + groups.size + 3;
   if (estimatedWrites > maximumQuizWriteCount) {
     throw new QuizEditorError('failed-precondition', 'Quiz is too large for one safe editor transaction.');
   }
-  for (const slide of slides) {
+  for (const slide of changedSlides(state.slides, slides)) {
     transaction.set(state.quizRef.collection('slides').doc(slide.id), slide.data);
   }
-  writeDerivedState(transaction, state, slides);
+  writeDerivedState(transaction, state, groups);
 }
 
 function writeQuizState(
@@ -333,15 +329,9 @@ function writeQuizState(
   actor: AdminActor,
 ): EditorQuizMutationResponse {
   writeSlideDocuments(transaction, state, slides);
-  const now = Timestamp.now();
-  const counts = stateCounts(slides);
-  transaction.update(state.quizRef, {
-    ...counts,
-    revision: state.revision + 1,
-    updatedAt: now,
-    updatedBy: actor.uid,
-  });
-  return publicResponse(state, slides);
+  const { quizId, ...summary } = publicResponse(state, slides);
+  transaction.update(state.quizRef, { ...summary, updatedAt: Timestamp.now(), updatedBy: actor.uid });
+  return { quizId, ...summary };
 }
 
 function deleteOldDerivedQuestion(

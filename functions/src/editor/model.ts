@@ -1,5 +1,6 @@
 import { parseAnswerYoutubeClip, answerYoutubeMatchesPublicMedia, validateQuestion, mapEditorSlide, directMediaKind, youtubeVideoId, parseQuizAsset, mergeStoredDesign, canHideInfoSlide, type ResultTemplates } from '@filmovy-kviz/quiz-domain';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { DocumentReference } from 'firebase-admin/firestore';
 
 import { QuizEditorError } from './errors.js';
@@ -322,6 +323,12 @@ export function mergeStoredResultTemplates(current: unknown, input: ResultTempla
     else result[key] = { ...preserved, ...template, ...(template.design === undefined ? {} : { design: mergeStoredDesign(previous.design, template.design) }) };
   }
   return result;
+}
+
+/** Compare the final document including numbering, generated agenda and any legacy fields. */
+export function changedSlides(previous: readonly StoredEditorSlide[], next: readonly StoredEditorSlide[]) {
+  const stored = new Map(previous.map(slide => [slide.id, slide.data]));
+  return next.filter(slide => !isDeepStrictEqual(stored.get(slide.id), slide.data));
 }
 
 export function sortedSlides(slides: readonly StoredEditorSlide[]): readonly StoredEditorSlide[] {
