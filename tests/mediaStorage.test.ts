@@ -83,6 +83,17 @@ test('public lookahead selects only the next three visible prompt slides and exc
 });
 
 
+test('lookahead prefers the first round header over intro fallback even if the intro comes first', () => {
+  const image = (letter: string) => 'quiz-asset:quiz-1/' + letter.repeat(64);
+  const headers = ['intro', 'round', 'round'].map((kind, index) => ({
+    id: 'header-' + index,
+    data: { position: index + 1, roundId: 'r1', kind, design: { backgroundImage: image(['a', 'b', 'c'][index]!) } },
+  }));
+  const question = { id: 'q1', data: { position: 4, roundId: 'r1', kind: 'question' } };
+  expect(upcomingPromptImages('quiz-1', {}, [...headers, question], 3)).toEqual([image('b')]);
+  expect(upcomingPromptImages('quiz-1', {}, [headers[0]!, question], 3)).toEqual([image('a')]);
+});
+
 test('legacy answer-role and explicit answer designs exclude shared prompt references across the whole source', () => {
   const image = (letter: string) => 'quiz-asset:quiz-1/' + letter.repeat(64);
   const sources = [

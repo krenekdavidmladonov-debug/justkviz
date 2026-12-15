@@ -246,7 +246,14 @@ export function promptImagePlan(quizId: string, root: Record<string, unknown>, s
   if (sources.length > 400) return [];
   const slides = sources.map(item => mapEditorSlide(item.id, item.data));
   const answers = new Set<string>();
+  const headers = new Map<string | undefined, typeof slides[number]>();
   for (const slide of slides) {
+    const header = headers.get(slide.roundId);
+    const isRound = ['round', 'roundheader', 'round-header', 'section'].includes(slide.kind);
+    const fallback = slide.kind === 'intro' && !slide.isQuestion;
+    if ((isRound && (!header || header.kind === 'intro')) || (fallback && !header)) {
+      headers.set(slide.roundId, slide);
+    }
     for (const reference of [slide.answerImage, slide.answerDesign?.backgroundImage, slide.answerDesign?.logoImage,
       ...slide.media.filter(media => media.role === 'answer').map(media => media.source)]) {
       if (typeof reference === 'string') answers.add(reference);
@@ -255,8 +262,7 @@ export function promptImagePlan(quizId: string, root: Record<string, unknown>, s
   const result: { position: number; images: readonly string[] }[] = [];
   for (const slide of slides.filter(item => !(item.hidden && canHideInfoSlide(item))).sort((a, b) => a.position - b.position)) {
     const images = new Set<string>();
-    const round = slides.find(item => item.roundId === slide.roundId && ['round', 'roundheader', 'round-header', 'section'].includes(item.kind))
-      ?? slides.find(item => item.roundId === slide.roundId && item.kind === 'intro' && !item.isQuestion);
+    const round = headers.get(slide.roundId);
     const design = resolveSlideDesign(root.defaultDesign, round?.design, slide.design);
     for (const reference of [isImageKind(slide.kind) ? slide.questionImage : undefined,
       design.backgroundImage ?? resolveLegacySlideAppearance(root.defaultAppearance, slide).backgroundImage,
@@ -268,6 +274,11 @@ export function promptImagePlan(quizId: string, root: Record<string, unknown>, s
   return result;
 }
 
+export function nextPromptImages(plan: ReturnType<typeof promptImagePlan>, position: number): readonly string[] {
+  const start = plan.findIndex(slide => slide.position > position);
+  return start < 0 ? [] : [...new Set(plan.slice(start, start + 3).flatMap(slide => slide.images))].slice(0, 9);
+}
+
 export function upcomingPromptImages(quizId: string, root: Record<string, unknown>, sources: readonly { id: string; data: Record<string, unknown> }[], position: number): readonly string[] {
-  return [...new Set(promptImagePlan(quizId, root, sources).filter(slide => slide.position > position).slice(0, 3).flatMap(slide => slide.images))].slice(0, 9);
+  return nextPromptImages(promptImagePlan(quizId, root, sources), position);
 }

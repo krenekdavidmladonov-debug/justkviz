@@ -1,4 +1,4 @@
-import { loadSlidePromptImages } from './upcoming-images.js';
+import { loadSlidePromptImages, loadUpcomingImages } from './upcoming-images.js';
 import { assertPlayableQuizSource } from '../quizzes/playable.js';
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { FieldValue, getFirestore, Timestamp, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
@@ -330,15 +330,22 @@ async function mutateSession(request: CallableRequest<unknown>, kind: MutationKi
         if (!Number.isInteger(position) || position < 1 || position > session.slideCount) {
           throw new LiveSessionError('invalid-argument', 'Slide position is outside the quiz range.');
         }
-        slide = await loadSlide(transaction, session.quizId, position, session.snapshotId);
+        const [target, upcomingImages] = await Promise.all([
+          loadSlide(transaction, session.quizId, position, session.snapshotId),
+          loadSlidePromptImages(db, transaction, session, position),
+        ]);
+        slide = { ...target, upcomingImages };
         if (slide.hidden === true && canHideInfoSlide(slide)) throw new LiveSessionError('failed-precondition', 'Hidden information slide cannot be published.');
         action = { type: 'go-to-slide', position, slideId: slide.id };
       } else if (kind === 'select-recap-question') {
         if (session.presentationMode !== 'recap' || session.currentSlidePosition < 1) {
           throw new LiveSessionError('failed-precondition', 'Recap mode is not active.');
         }
-        const recap = await loadSlide(transaction, session.quizId, session.currentSlidePosition, session.snapshotId);
-        slide = await loadSlide(transaction, session.quizId, requested!, session.snapshotId);
+        const [recap, question] = await Promise.all([
+          loadSlide(transaction, session.quizId, session.currentSlidePosition, session.snapshotId),
+          loadSlide(transaction, session.quizId, requested!, session.snapshotId),
+        ]);
+        slide = question;
         if (recap.kind.toLowerCase() !== 'recap' || !slide.isQuestion || slide.position >= recap.position
           || (recap.roundId !== undefined && slide.roundId !== recap.roundId)) {
           throw new LiveSessionError('failed-precondition', 'Question does not belong to the active recap.');
@@ -350,10 +357,10 @@ async function mutateSession(request: CallableRequest<unknown>, kind: MutationKi
         slide = await loadSlide(transaction, session.quizId, position, session.snapshotId);
         action = kind === 'play-media' ? { type: kind, ...(mode === undefined ? {} : { mode }) } : { type: kind };
       }
-      if (slide) slide = { ...slide, upcomingImages: await loadSlidePromptImages(db, transaction, session, slide.position) };
       const { interimResults, ...presentationSession } = session; void interimResults;
       const now = Timestamp.now();
       const updated = applyLiveSessionAction(presentationSession, action, revision, actor.uid, now, slide);
+      if (slide && !slide.upcomingImages) slide = { ...slide, upcomingImages: await loadUpcomingImages(db, transaction, updated) };
       if (closing && session.eventId) {
         closeSessions(transaction, closing.filter(row => row.session.sessionId !== sessionId), actor.uid);
         transaction.update(db.doc('events/' + session.eventId), { lifecycleStatus: 'completed', revision: eventRevision,
@@ -394,8 +401,7 @@ export const reportMediaPlayback = securedOnCall('reportMediaPlayback', callable
       }
       const position = session.presentationMode === 'recap' ? session.recapQuestionPosition : session.currentSlidePosition;
       if (position === undefined || position < 1) throw new LiveSessionError('failed-precondition', 'There is no active presentation slide.');
-      const slide = { ...await loadSlide(transaction, session.quizId, position, session.snapshotId),
-        upcomingImages: await loadSlidePromptImages(db, transaction, session, position) };
+      const slide = await loadSlide(transaction, session.quizId, position, session.snapshotId);
       if (!(session.answerRevealed && session.mediaPlaybackMode === 'answer' && slide.isQuestion && slide.answerYoutubeClip)
         && !['audio', 'music', 'video', 'youtube'].includes(slide.kind.toLowerCase())) {
         throw new LiveSessionError('failed-precondition', 'The active slide has no playable media.');
@@ -403,8 +409,9 @@ export const reportMediaPlayback = securedOnCall('reportMediaPlayback', callable
       const now = Timestamp.now();
       const updated = applyMediaPlaybackReport(session, playbackState, generation, actor.uid, now);
       if (updated === session) return response(session);
+      const upcomingImages = await loadUpcomingImages(db, transaction, updated);
       transaction.set(sessionRef, updated);
-      transaction.set(publicRef, buildPublicSessionState(updated, slide));
+      transaction.set(publicRef, buildPublicSessionState(updated, { ...slide, upcomingImages }));
       return response(updated);
     });
   } catch (error) { return mapError(error); }

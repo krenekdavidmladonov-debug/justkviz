@@ -1,5 +1,5 @@
 import type { Firestore, Transaction } from 'firebase-admin/firestore';
-import { promptImagePlan } from './publication.js';
+import { nextPromptImages, promptImagePlan } from './publication.js';
 import type { PrivateLiveSession } from './types.js';
 
 type Plan = ReturnType<typeof promptImagePlan>;
@@ -29,5 +29,5 @@ export async function loadSlidePromptImages(db: Firestore, transaction: Transact
       while (snapshots.size > maximumSnapshots) snapshots.delete(snapshots.keys().next().value!);
     }
   }
-  return [...new Set(plan.filter(slide => slide.position > position).slice(0, 3).flatMap(slide => slide.images))].slice(0, 9);
+  return nextPromptImages(plan, position);
 }
