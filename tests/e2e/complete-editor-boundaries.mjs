@@ -23,6 +23,11 @@ try {
   for(const actor of [moderator,viewer])await denied(actor.call('updateQuizSlide',{quizId,slideId,expectedRevision:await revision(),slide:{...incomplete,authoringStatus:'ready',correctAnswer:'answer'}}),'permission-denied');
   await denied(admin.call('updateQuizSlide',{quizId,slideId,expectedRevision:await revision(),slide:{...incomplete,authoringStatus:'ready'}}),'invalid-argument');
   await denied(admin.call('updateQuizSlide',{quizId,slideId,expectedRevision:await revision(),slide:{...incomplete,clipStartSeconds:9,clipEndSeconds:1}}),'invalid-argument');
+  const launch = { quizId, warmup: true };
+  assert.deepEqual(await admin.call('goToSlide', launch), { warmup: true });
+  await denied(viewer.call('goToSlide', launch), 'permission-denied');
+  await denied(admin.call('goToSlide', { ...launch, position: 1 }), 'invalid-argument');
+  await denied(admin.call('goToSlide', { quizId, direction: 1, expectedRevision: 0 }), 'invalid-argument');
   const session = await admin.call('createLiveSession',{quizId});
   const advancePing = { sessionId: session.sessionId, warmup: true };
   const publicRef = admin.db.doc('publicSessions/' + session.sessionId);
@@ -33,8 +38,10 @@ try {
   const staff = (await admin.db.collection('memberships').where('email', '==', moderator.email).get()).docs[0].ref;
   await staff.update({ quizzes: { mode: 'selected', ids: [] } });
   await denied(moderator.call('goToSlide', advancePing), 'permission-denied');
+  await denied(moderator.call('goToSlide', launch), 'permission-denied');
   await staff.update({ status: 'suspended', quizzes: { mode: 'all', ids: [] } });
   await denied(moderator.call('goToSlide', advancePing), 'permission-denied');
+  await denied(moderator.call('goToSlide', launch), 'permission-denied');
   await staff.update({ status: 'active' });
   assert.ok(beforePing.updateTime.isEqual((await publicRef.get()).updateTime));
   const shown = await admin.call('goToSlide',{sessionId:session.sessionId,expectedRevision:session.revision,position:3});
@@ -54,6 +61,12 @@ try {
   assert.equal((await admin.db.doc('publicSessions/'+session.sessionId).get()).get('revealedAnswer'),secretAnswer);
   await admin.db.doc('sessions/'+session.sessionId).delete();await admin.db.doc('publicSessions/'+session.sessionId).delete();
   ({eventId}=await admin.call('createEvent',{expectedRevision:0,event:{title:'Draft boundary event',startsAt:'2031-11-20T18:00:00Z',timeZone:'Europe/Prague',venue:{name:'Synthetic',publicLocation:'Synthetic'},teamCapacity:30,peopleCapacity:120,teamSizeMin:2,teamSizeMax:4}}));
+  const prepareEvent = { eventId, warmup: true };
+  assert.deepEqual(await admin.call('goToSlide', prepareEvent), { warmup: true });
+  await denied(viewer.call('goToSlide', prepareEvent), 'permission-denied');
+  await denied(admin.call('goToSlide', { ...prepareEvent, quizId }), 'invalid-argument');
+  await staff.update({ events: { mode: 'selected', ids: [] } });
+  await denied(moderator.call('goToSlide', prepareEvent), 'permission-denied');
   const event=admin.db.doc('events/'+eventId);const locked=await admin.call('lockEventQuiz',{eventId,quizId,expectedRevision:(await event.get()).get('revision'),expectedQuizRevision:await revision()});assert.equal(locked.preflight.status,'BLOCKED');assert.equal((await event.get()).get('quizAssignment').snapshotId,locked.snapshotId);await admin.db.recursiveDelete(admin.db.doc('quizSnapshots/'+locked.snapshotId));
   const before=await revision();await admin.call('updateQuizSlide',{quizId,slideId,expectedRevision:before,slide:{...incomplete,authoringStatus:'ready',correctAnswer:'Completed answer'}});
   await denied(admin.call('updateQuizSlide',{quizId,slideId,expectedRevision:before,slide:incomplete}),'aborted');assert.equal((await qref.collection('slides').doc(slideId).get()).get('authoringStatus'),'ready');

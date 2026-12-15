@@ -135,8 +135,7 @@ function roundForSelection(key: string, model: SemanticQuizModel): SemanticRound
   return slideId === undefined ? undefined : model.rounds.find((round) => round.slides.some((slide) => slide.id === slideId));
 }
 
-function selectionForSlide(slideId: string | undefined, model: SemanticQuizModel, fallback = 'quiz'): string {
-  if (slideId === undefined) return fallback;
+function selectionForSlide(slideId: string, model: SemanticQuizModel): string {
   const section = model.introduction.find(item => item.slide?.id === slideId);
   if (section) return `system:${section.key}`;
   const round = model.rounds.find((item) => item.settingsSlide?.id === slideId);
@@ -219,7 +218,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
   const { can, currentUser, membership, loading: authLoading } = useAuth();
   const readOnly = !can('quiz.edit');
   useEffect(() => {
-    if (quizId && !readOnly) void warmSlideActionOnce({ quizId });
+    if (quizId && !readOnly) void warmSlideActionOnce({ quizId }, 'updateQuizSlide');
   }, [quizId, readOnly]);
   const driveEnabled = !readOnly && !authLoading && !!currentUser && membership?.role === 'owner' && can('users.manage') && can('quiz.media.upload');
   const [quiz, setQuiz] = useState<EditorQuiz | null>(null);
@@ -363,10 +362,9 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
         setError('Kvíz nebyl nalezen.');
         return null;
       }
-      const model = buildSemanticQuizModel(loaded);
       setQuiz(loaded);
       setSettings(quizMetadata(loaded));
-      setSelectedKey(preferredSlideId === undefined ? preferredKey : selectionForSlide(preferredSlideId, model, preferredKey));
+      setSelectedKey(preferredSlideId === undefined ? preferredKey : selectionForSlide(preferredSlideId, buildSemanticQuizModel(loaded)));
       setDirtySlide(false);
       setDirtyQuiz(false);
       setDirtyRound(false);
@@ -881,7 +879,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
   const structuralDisabled = editingDisabled || saving || dirty || uploading;
   const deletionDisabled = structuralDisabled || !can('quiz.delete');
   const deletionReason = readOnly || !can('quiz.delete') ? 'Smazání vyžaduje oprávnění upravovat a mazat obsah kvízu.' : structureRefreshPending ? 'Nejprve načtěte aktuální pořadí.' : dirty ? 'Nejprve uložte nebo zahoďte rozepsané změny.' : uploading ? 'Nejprve dokončete nahrávání média.' : saving ? 'Právě probíhá změna kvízu.' : undefined;
-  const navigationAsDraft = draft?.isQuestion === true && (draft.authoringStatus === 'draft' || hasSaveBlockingIssues(draft, quiz.slides.find(slide => slide.id === draft.id), !can('quiz.answers.read')));
+  const navigationAsDraft = draft?.isQuestion === true && (draft.authoringStatus === 'draft' || hasSaveBlockingIssues(draft, semantic.slideById.get(draft.id), !can('quiz.answers.read')));
 
   return (
     <MediaAuthoringContext.Provider value={{ quizId: quiz.id, onPending: onUploadPending, canUpload: !structureRefreshPending && can('quiz.media.upload'), canAttach: !structureRefreshPending && can('quiz.media.attach') }}><article ref={editorRef} className="round-first-editor">
@@ -1006,7 +1004,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
 
         <main className="round-editor-content editor-panel-content">
           {driveEnabled && draft && pendingCreate === null && <DriveMediaImportStatus slide={draft} entries={driveImports.entries} dirty={dirty || saving || uploading} onRetry={field => {
-            const saved = quiz.slides.find(slide => slide.id === draft.id);
+            const saved = semantic.slideById.get(draft.id);
             if (!dirty && saved) driveImports.retry(saved, field);
           }} />}
           {selectedKey === 'quiz' && (

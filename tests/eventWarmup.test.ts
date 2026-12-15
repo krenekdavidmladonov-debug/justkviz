@@ -13,7 +13,7 @@ afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 test('prepares saving and projection once each without sending a mutation or a slide', async () => {
   const { warmSlideActionOnce } = await import('../apps/web/src/features/events/eventWarmup');
   for (let i = 0; i < 2; i++) {
-    await warmSlideActionOnce({ quizId: 'q' });
+    await warmSlideActionOnce({ quizId: 'q' }, 'updateQuizSlide');
     await warmSlideActionOnce({ sessionId: 's' });
   }
   expect(fixture.invoke.mock.calls).toEqual([
@@ -22,11 +22,16 @@ test('prepares saving and projection once each without sending a mutation or a s
   ]);
 });
 
+test.each([{ quizId: 'quiz' }, { eventId: 'event' }])('prepares navigation while launching %o and reuses it on mount', async resource => {
+  const { warmSlideActionOnce } = await import('../apps/web/src/features/events/eventWarmup');
+  await Promise.all([warmSlideActionOnce(resource), warmSlideActionOnce({ sessionId: 's' })]);
+  expect(fixture.invoke.mock.calls).toEqual([['goToSlide', { ...resource, warmup: true }, { timeout: 15000 }]]);
+});
 test('a failed preparation does not block a future attempt', async () => {
   const { warmSlideActionOnce } = await import('../apps/web/src/features/events/eventWarmup');
   fixture.invoke.mockRejectedValueOnce(new Error('offline'));
-  await warmSlideActionOnce({ quizId: 'q' });
-  await warmSlideActionOnce({ quizId: 'q' });
+  await warmSlideActionOnce({ quizId: 'q' }, 'updateQuizSlide');
+  await warmSlideActionOnce({ quizId: 'q' }, 'updateQuizSlide');
   expect(fixture.invoke).toHaveBeenCalledTimes(2);
 });
 test('warms exactly six services with no event, revision, answer or referee capability', async () => {

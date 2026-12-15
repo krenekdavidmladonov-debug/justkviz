@@ -28,7 +28,8 @@ async function pingPrint(): Promise<void> {
   if (!response.ok) throw new Error('Služba tisku není dostupná.');
   assertPing(await response.json());
 }
-async function ping(name: string, resource?: { quizId: string } | { sessionId: string }) {
+type SlideScope = { quizId: string } | { eventId: string } | { sessionId: string };
+async function ping(name: string, resource?: SlideScope) {
   if (name === 'generatePrintArtifact') return pingPrint();
   const call = httpsCallable(getFirebaseServices().functions, name, { timeout: timeoutMs });
   assertPing((await call({ warmup: true, ...resource })).data);
@@ -51,8 +52,7 @@ export function warmEventFunctions() {
 }
 // Readiness is never used for authorization. A failed ping must not block a real change.
 const started = new Set<string>();
-export async function warmSlideActionOnce(resource: { quizId: string } | { sessionId: string }) {
-  const name = 'quizId' in resource ? 'updateQuizSlide' : 'goToSlide';
+export async function warmSlideActionOnce(resource: SlideScope, name: 'goToSlide' | 'updateQuizSlide' = 'goToSlide') {
   if (started.has(name)) return;
   started.add(name);
   try { await ping(name, resource); }

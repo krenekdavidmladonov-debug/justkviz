@@ -71,11 +71,8 @@ export function subscribePublicLiveState(
   return onSnapshot(
     doc(getFirebaseFirestore(), 'publicSessions', sessionId),
     { includeMetadataChanges: true },
-    (snapshot) => {
-      if (snapshot.metadata.fromCache) {
-        onError(new Error('Refusing cached projector state.'));
-        return;
-      }
+    snapshot => {
+      if (snapshot.metadata.fromCache) return onError(new Error('Refusing cached projector state.'));
       onValue(snapshot.exists() ? mapPublicLiveState(snapshot.id, snapshot.data()) : null);
     },
     onError,

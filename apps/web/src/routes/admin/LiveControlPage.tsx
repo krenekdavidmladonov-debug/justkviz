@@ -97,8 +97,7 @@ const noSlides: readonly LiveControlSlide[] = [];
 export function LiveControlPage() {
   const { sessionId } = useParams<{ sessionId: string }>();
   useEffect(() => {
-    if (sessionId) void warmSlideActionOnce({ sessionId });
-    void warmEventFunctionsOnce();
+    if (sessionId) void warmSlideActionOnce({ sessionId }).then(warmEventFunctionsOnce);
   }, [sessionId]);
   const routeSearch = useLocation().search;
   return <LiveSessionControl key={sessionId} sessionId={sessionId} routeSearch={routeSearch} />;
@@ -236,19 +235,9 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
           return;
         }
         if (message?.type !== 'playback-state') return;
-        const current = sessionRef.current;
-        if (!current || message.sessionId !== current.sessionId
-          || message.mediaGeneration !== current.mediaGeneration) return;
-        if (message.playbackState === 'error') {
-          setError({
-            title: 'Médium se na projektoru nepřehrálo',
-            message: 'Otázka zůstala zobrazená. Můžete přehrávání pustit znovu.',
-            technicalCode: 'PROJECTOR_MEDIA_PLAYBACK_FAILED',
-          });
+        if (message.sessionId === sessionRef.current?.sessionId) {
+          void reportPlayback(message.mediaGeneration, message.playbackState, 'projector');
         }
-        void enqueuePlaybackReport(message.mediaGeneration, message.playbackState).catch((playbackError) => {
-          if (message.playbackState === 'error') setError(operationError(playbackError));
-        });
       });
     }
     const unsubscribe = subscribePublicLiveState(sessionId, (value) => {
@@ -405,18 +394,19 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
     }
   }
 
-  function endQuiz(id: string, revision: number) {
-    return endLiveSession(id, revision);
-  }
-
   async function reportPlayback(
     generation: number,
     playbackState: 'ready' | 'playing' | 'error' | 'finished',
+    source: 'moderator' | 'projector' = 'moderator',
   ) {
     const current = sessionRef.current;
     if (!current || current.mediaGeneration !== generation) return;
     if (playbackState === 'error') {
-      setError({
+      setError(source === 'projector' ? {
+        title: 'Médium se na projektoru nepřehrálo',
+        message: 'Otázka zůstala zobrazená. Můžete přehrávání pustit znovu.',
+        technicalCode: 'PROJECTOR_MEDIA_PLAYBACK_FAILED',
+      } : {
         title: 'Audio se na tomto zařízení nepřehrálo',
         message: 'Podrobnosti najdete v technické diagnostice. Přehrávání můžete spustit znovu.',
         technicalCode: 'MODERATOR_AUDIO_PLAYBACK_FAILED',
@@ -449,7 +439,7 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
     try {
       const handled = await eventNavigation.current?.navigate(direction);
       if (!handled && isCurrentSession(generation) && operationIdRef.current === operationId) {
-        if (direction === 1 && session?.eventId && visibleSlidePosition(slides, session.currentSlidePosition, 1) === undefined) await run(endQuiz, 'end');
+        if (direction === 1 && session?.eventId && visibleSlidePosition(slides, session.currentSlidePosition, 1) === undefined) await run(endLiveSession, 'end');
         else await run(direction === 1 ? nextSlide : previousSlide, direction === 1 ? 'next' : 'previous', acceptedAt);
       }
     } finally {
@@ -489,7 +479,7 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
       {currentRead && <button type="button" className="secondary-button" disabled={busy} onClick={() => { setError(null); setSlideReadAttempt(attempt => attempt + 1); }}>Načíst obsah znovu</button>}
       {!ended && can('event.live') && <details className="live-danger-area">
         <summary>Další možnosti</summary>
-        <button type="button" className="danger-button" disabled={busy} onClick={() => void run(endQuiz, 'end')}>Ukončit kvíz</button>
+        <button type="button" className="danger-button" disabled={busy} onClick={() => void run(endLiveSession, 'end')}>Ukončit kvíz</button>
       </details>}
     </section>;
   }
@@ -534,7 +524,7 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
       onPlayOriginal={() => void run((id, revision) => playMedia(id, revision, 'original'), 'play')}
       onStop={() => void run(stopMedia, 'stop')}
       onReplay={() => void run(replayMedia, 'replay')}
-      onEnd={() => void run(endQuiz, 'end')}
+      onEnd={() => void run(endLiveSession, 'end')}
       onCompleteEvent={session.eventId && can('event.manage') ? () => void run((id, revision) => endLiveSession(id, revision, true), 'end') : undefined}
       onMediaFinished={(generation) => void reportPlayback(generation, 'finished')}
       onMediaError={(generation) => {
