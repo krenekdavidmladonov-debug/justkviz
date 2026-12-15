@@ -1,3 +1,4 @@
+import { expectedRevision, isObject, nonNegativeInteger, requiredId } from '../request-fields.js';
 import { loadSlidePromptImages, loadUpcomingImages } from './upcoming-images.js';
 import { assertPlayableQuizSource } from '../quizzes/playable.js';
 import { getApps, initializeApp } from 'firebase-admin/app';
@@ -50,10 +51,6 @@ interface ControlResponse {
   readonly revision: number;
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && !Array.isArray(value) && typeof value === 'object';
-}
-
 export function authorizeStaff(auth: CallableRequest<unknown>['auth']): StaffActor {
   return accessActor(auth);
 }
@@ -64,30 +61,9 @@ function snapshotData(snapshot: DocumentSnapshot, location: string): Record<stri
   return value;
 }
 
-function requiredId(data: unknown, field: string): string {
-  if (!isObject(data) || typeof data[field] !== 'string') throw new HttpsError('invalid-argument', `${field} is required.`);
-  const value = data[field];
-  if (value.length === 0 || value.length > 1_500 || value.includes('/')) throw new HttpsError('invalid-argument', `${field} is invalid.`);
-  return value;
-}
-
-function expectedRevision(data: unknown): number {
-  if (!isObject(data) || !Number.isInteger(data.expectedRevision) || (data.expectedRevision as number) < 0) {
-    throw new HttpsError('invalid-argument', 'expectedRevision must be a non-negative integer.');
-  }
-  return data.expectedRevision as number;
-}
-
 function requestedPosition(data: unknown): number {
   if (!isObject(data) || !Number.isInteger(data.position)) throw new HttpsError('invalid-argument', 'position must be an integer.');
   return data.position as number;
-}
-
-function requestedMediaGeneration(data: unknown): number {
-  if (!isObject(data) || !Number.isInteger(data.mediaGeneration) || (data.mediaGeneration as number) < 0) {
-    throw new HttpsError('invalid-argument', 'mediaGeneration must be a non-negative integer.');
-  }
-  return data.mediaGeneration as number;
 }
 
 function requestedPlaybackState(data: unknown): Extract<LiveMediaPlaybackState, 'ready' | 'playing' | 'error' | 'finished'> {
@@ -284,7 +260,7 @@ async function mutateSession(request: CallableRequest<unknown>, kind: MutationKi
     const sessionId = requiredId(request.data, 'sessionId');
     const revision = expectedRevision(request.data);
     const requested = kind === 'go-to-slide' || kind === 'select-recap-question' ? requestedPosition(request.data) : undefined;
-    const finishGeneration = kind === 'finish-media' ? requestedMediaGeneration(request.data) : undefined;
+    const finishGeneration = kind === 'finish-media' ? nonNegativeInteger(request.data, 'mediaGeneration') : undefined;
     const mode = kind === 'play-media' && isObject(request.data) ? request.data.mode : undefined;
     if (mode !== undefined && mode !== 'clip' && mode !== 'original' && mode !== 'answer') throw new HttpsError('invalid-argument', 'Unsupported playback mode.');
     const sessionRef = db.collection('sessions').doc(sessionId);
@@ -386,7 +362,7 @@ export const reportMediaPlayback = securedOnCall('reportMediaPlayback', callable
   try {
     const actor = authorizeStaff(request.auth);
     const sessionId = requiredId(request.data, 'sessionId');
-    const generation = requestedMediaGeneration(request.data);
+    const generation = nonNegativeInteger(request.data, 'mediaGeneration');
     const playbackState = requestedPlaybackState(request.data);
     const sessionRef = db.collection('sessions').doc(sessionId);
     const publicRef = db.collection('publicSessions').doc(sessionId);

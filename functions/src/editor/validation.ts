@@ -1,3 +1,5 @@
+import { expectedRevision, isObject, requiredId } from '../request-fields.js';
+export { expectedRevision, isObject, requiredId };
 import { answerYoutubeVideoId, parseAnswerYoutubeClip, parseQuizAsset, normalizeSlideDesign, slideDesignKeys, normalizePrintTemplate, printTemplateKeys, type PrintTemplate, type SlideDesign, type ResultTemplates } from '@filmovy-kviz/quiz-domain';
 import { HttpsError } from 'firebase-functions/v2/https';
 
@@ -15,28 +17,6 @@ import {
 const editorKindSet = new Set<string>(editorSlideKinds);
 const mediaKindSet = new Set<EditorMediaKind>(['image', 'audio', 'video', 'unknown']);
 const mediaRoleSet = new Set<EditorMediaRole>(['prompt', 'answer', 'background', 'unknown']);
-
-export function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && !Array.isArray(value) && typeof value === 'object';
-}
-
-export function requiredId(data: unknown, field: string): string {
-  if (!isObject(data) || typeof data[field] !== 'string') {
-    throw new HttpsError('invalid-argument', `${field} is required.`);
-  }
-  const value = data[field];
-  if (value.length === 0 || value.length > 1_500 || value.includes('/')) {
-    throw new HttpsError('invalid-argument', `${field} is invalid.`);
-  }
-  return value;
-}
-
-export function expectedRevision(data: unknown): number {
-  if (!isObject(data) || !Number.isInteger(data.expectedRevision) || (data.expectedRevision as number) < 0) {
-    throw new HttpsError('invalid-argument', 'expectedRevision must be a non-negative integer.');
-  }
-  return data.expectedRevision as number;
-}
 
 export function requestedPosition(data: unknown): number {
   if (!isObject(data) || !Number.isInteger(data.position) || (data.position as number) < 1) {
