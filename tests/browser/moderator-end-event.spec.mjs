@@ -47,7 +47,8 @@ for (const width of [1366, 375]) test(`full quiz end retains history and PDF at 
   } finally { await projectionContext?.close(); await fixture.dispose(); }
 });
 
-for (const width of [1366, 375]) test(`standard moderator ends only the quiz at ${width}px`, async ({ page, context, browser, baseURL }) => {
+for (const { width, loseSlides } of [{ width: 1366 }, { width: 375 }, { width: 375, loseSlides: true }])
+test(`standard moderator ends only the quiz at ${width}px${loseSlides ? ' without private slides' : ''}`, async ({ page, context, browser, baseURL }) => {
   const fixture = await finalFixture(4);
   let projectionContext;
   const localOnly = target => target.route('**/*', route => ['127.0.0.1', 'localhost'].includes(new URL(route.request().url()).hostname) ? route.continue() : route.abort());
@@ -65,9 +66,18 @@ for (const width of [1366, 375]) test(`standard moderator ends only the quiz at 
     await page.getByRole('button', { name: 'Přihlásit se', exact: true }).click(); await expect(page).toHaveURL(/\/admin$/u);
     projectionContext = await browser.newContext({ baseURL, viewport: { width: 1366, height: 768 } }); await localOnly(projectionContext);
     const projector = await projectionContext.newPage(); await projector.goto('/projector/' + fixture.sessionId);
-    await page.goto('/admin/live/' + fixture.sessionId); await expect(page.locator('.live-control')).toBeVisible();
+    if (loseSlides) await page.route('**/readAccessData', route => {
+      const request = route.request();
+      return request.method() === 'POST' && request.postDataJSON().data.operation === 'snapshotSlides'
+        ? route.abort('failed') : route.fallback();
+    });
+    await page.goto('/admin/live/' + fixture.sessionId);
+    if (loseSlides) {
+      await expect(page.getByRole('button', { name: 'Načíst obsah znovu' })).toBeVisible();
+      await expect(page.locator('.live-control')).toHaveCount(0);
+    } else await expect(page.locator('.live-control')).toBeVisible();
     await page.locator('.live-danger-area summary').click();
-    await expect(page.getByText('Akci dokončí správce', { exact: true })).toBeVisible();
+    if (!loseSlides) await expect(page.getByText('Akci dokončí správce', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Dokončit akci a ukončit kvíz', exact: true })).toHaveCount(0);
     const [response] = await Promise.all([
       page.waitForResponse(response => response.url().endsWith('/endLiveSession') && response.request().method() === 'POST'),
@@ -75,10 +85,17 @@ for (const width of [1366, 375]) test(`standard moderator ends only the quiz at 
     ]);
     expect(response.status()).toBe(200);
     expect(response.request().postDataJSON().data.completeEvent).toBeUndefined();
-    await expect(page.locator('.live-progress')).toContainText('Ukončeno');
+    const ended = loseSlides ? page.getByRole('heading', { name: 'Kvíz byl ukončen' }) : page.locator('.live-progress');
+    const status = loseSlides ? 'Kvíz byl ukončen' : 'Ukončeno';
+    await expect(ended).toContainText(status);
     await expect(projector.getByRole('heading', { name: 'Kvíz skončil', exact: true })).toBeVisible();
-    expect((await eventRef.get()).data()).toEqual(before);
-    await page.reload(); await expect(page.locator('.live-progress')).toContainText('Ukončeno');
-    expect((await eventRef.get()).data()).toEqual(before);
+    const { liveSessionId, ...unchanged } = before;
+    expect(liveSessionId).toBe(fixture.sessionId);
+    const after = (await eventRef.get()).data();
+    expect(after).toEqual({ ...unchanged, lastEndedSessionId: fixture.sessionId, revision: before.revision + 1,
+      updatedBy: fixture.moderator.uid, updatedAt: expect.any(before.updatedAt.constructor) });
+    expect(after.updatedAt.toMillis()).toBeGreaterThanOrEqual(before.updatedAt.toMillis());
+    await page.reload(); await expect(ended).toContainText(status);
+    expect((await eventRef.get()).data()).toEqual(after);
   } finally { await projectionContext?.close(); await fixture.close(); }
 });

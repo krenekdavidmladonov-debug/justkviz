@@ -10,8 +10,8 @@ import { LiveControlPage } from '../apps/web/src/routes/admin/LiveControlPage';
 import { subscribeLiveControl, subscribeLiveControlSlides } from '../apps/web/src/features/live/liveRepository';
 import type { LiveControlSlide, LiveControlState } from '../apps/web/src/features/live/types';
 
-const access = vi.hoisted(() => ({ manage: false }));
-vi.mock('../apps/web/src/auth/AuthProvider', () => ({ useAuth: () => ({ can: (permission: string) => permission === 'event.manage' && access.manage }) }));
+const access = vi.hoisted(() => ({ manage: false, live: true }));
+vi.mock('../apps/web/src/auth/AuthProvider', () => ({ useAuth: () => ({ can: (permission: string) => permission === 'event.live' ? access.live : permission === 'event.manage' && access.manage }) }));
 
 const invoke = vi.hoisted(() => vi.fn<(name: string, payload: Record<string, unknown>) => Promise<{ data: { revision: number } }>>());
 vi.mock('firebase/functions', () => ({ httpsCallable: (_functions: unknown, name: string) => (payload: Record<string, unknown>) => invoke(name, payload) }));
@@ -56,6 +56,7 @@ beforeEach(() => {
   document.body.append(host);
   root = createRoot(host);
   access.manage = false;
+  access.live = true;
   records.set('A', session('A'));
   records.set('B', { ...session('B'), revision: 11 });
   vi.mocked(subscribeLiveControl).mockImplementation((id, value) => { value(records.get(id) ?? null); return () => {}; });
@@ -186,6 +187,9 @@ test('snapshot changes hide private answers until the new scope is confirmed and
   expect(host.textContent).toContain('OLD-PRIVATE-ANSWER');
   await act(async () => updateSession({ ...records.get('A')!, snapshotId: 'snapshot-new', revision: 11 }));
   expect(host.textContent).not.toContain('OLD-PRIVATE-ANSWER');
+  expect(host.textContent).toContain('Načítám obsah kvízu');
+  expect(host.textContent).toContain('Ukončit kvíz');
+  expect(next()).toBeNull();
   expect(host.querySelector('.live-control')).toBeNull();
   await act(async () => reads[0]!.receive(slides.map(slide => ({ ...slide, correctAnswer: 'LATE-PRIVATE-ANSWER' }))));
   expect(host.textContent).not.toContain('LATE-PRIVATE-ANSWER');
@@ -195,7 +199,46 @@ test('snapshot changes hide private answers until the new scope is confirmed and
   expect(vi.mocked(subscribeLiveControlSlides).mock.calls.at(-1)?.[4]).toBe('A');
 });
 
+test('a confirmed ended session remains identifiable when its old snapshot is unavailable', async () => {
+  records.set('A', { ...session('A'), status: 'ended', eventId: 'event-A', snapshotId: 'old' });
+  vi.mocked(subscribeLiveControlSlides).mockImplementation((_id, _value, fail) => {
+    fail(new Error('Old snapshot unavailable')); return () => {};
+  });
+  await mount();
+  expect(host.textContent).toContain('Kvíz byl ukončen');
+  expect(host.querySelector('a[href="/admin/events/event-A"]')).not.toBeNull();
+  expect(host.querySelector('.live-control')).toBeNull();
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+test('can stop an active projection after losing private slides without restoring their controls', async () => {
+  records.set('A', { ...session('A'), eventId: 'event-A', snapshotId: 'snapshot-A' });
+  let fail!: (error: Error) => void;
+  vi.mocked(subscribeLiveControlSlides).mockImplementation((_id, receive, error) => {
+    fail = error; receive(slides); return () => {};
+  });
+  await mount();
+  await act(async () => fail(new Error('Read failed')));
+  const end = () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Ukončit kvíz');
+  expect(next()).toBeNull();
+  expect(end()).toBeDefined();
+  const pending = deferred<void>();
+  invoke.mockImplementationOnce(async () => { await pending.promise; throw new Error('offline'); });
+  await act(async () => end()!.click());
+  expect(end()!.disabled).toBe(true);
+  const retry = [...host.querySelectorAll('button')].find(button => button.textContent === 'Načíst obsah znovu')!;
+  expect(retry.disabled).toBe(true);
+  await act(async () => { end()!.click(); retry.click(); });
+  await act(async () => pending.resolve());
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('endLiveSession', { sessionId: 'A', expectedRevision: 10 });
+  expect(end()!.disabled).toBe(false);
+  expect(retry.disabled).toBe(false);
+  expect(host.textContent).toContain('Načíst obsah znovu');
+  expect(next()).toBeNull();
+});
+
 test('a failed private slide read removes the private view and blocks late delivery until an explicit retry', async () => {
+  access.live = false;
   let receive!: (value: readonly LiveControlSlide[]) => void, fail!: (error: Error) => void;
   vi.mocked(subscribeLiveControlSlides).mockImplementation((_quiz, value, error) => {
     receive = value; fail = error; value(slides.map(slide => ({ ...slide, correctAnswer: 'PRIVATE-ANSWER' })));
@@ -204,6 +247,7 @@ test('a failed private slide read removes the private view and blocks late deliv
   await mount();
   expect(host.textContent).toContain('PRIVATE-ANSWER');
   await act(async () => fail(new Error('Permission revoked')));
+  expect(host.textContent).not.toContain('Ukončit kvíz');
   expect(host.textContent).not.toContain('PRIVATE-ANSWER');
   expect(host.querySelector('.live-control')).toBeNull();
   await act(async () => receive(slides.map(slide => ({ ...slide, correctAnswer: 'LATE-PRIVATE-ANSWER' }))));

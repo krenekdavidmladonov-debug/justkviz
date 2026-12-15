@@ -92,6 +92,8 @@ function loadingError(area: 'session' | 'slides'): HumanErrorValue {
     : { title: 'Obsah kvízu nelze načíst', message: 'Projektor zůstal na posledním potvrzeném obsahu.', technicalCode: 'LIVE_SLIDES_LOAD_FAILED' };
 }
 
+const noSlides: readonly LiveControlSlide[] = [];
+
 export function LiveControlPage() {
   useEffect(() => { void warmEventFunctionsOnce().catch(() => undefined); }, []);
   const { sessionId } = useParams<{ sessionId: string }>();
@@ -110,8 +112,7 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
   const [mediaObservations, setMediaObservations] = useState<readonly LiveDiagnosticObservation[]>([]);
   const [activeMediaObservations, setActiveMediaObservations] = useState<readonly LiveDiagnosticObservation[]>([]);
   const pendingMediaObservations = useRef<readonly PendingObservation[]>([]);
-  const [slides, setSlides] = useState<readonly LiveControlSlide[]>([]);
-  const [loadedSlideSource, setLoadedSlideSource] = useState<string | null>(null);
+  const [slideRead, setSlideRead] = useState<{ source: string; slides: readonly LiveControlSlide[] | null } | null>(null);
   const [slideReadAttempt, setSlideReadAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
   const [pendingAction, setPendingAction] = useState<LivePendingAction | null>(null);
@@ -136,7 +137,9 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
   const mutationQueueRef = useRef(new LiveMutationQueue());
   const accessGenerationRef = useRef(0);
   const slideSource = session ? JSON.stringify([session.sessionId, session.quizId, session.snapshotId ?? null]) : null;
-  const slidesReady = slideSource !== null && loadedSlideSource === slideSource;
+  const currentRead = slideRead?.source === slideSource ? slideRead : null;
+  const slides = currentRead?.slides ?? noSlides;
+  const slidesReady = currentRead?.slides != null;
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -165,7 +168,7 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
     };
     confirmedRevisionRef.current = -1;
     mutationQueueRef.current = new LiveMutationQueue();
-    sessionRef.current = null; setSession(null); setSlides([]); setPendingAction(null); setError(null); setLoading(true);
+    sessionRef.current = null; setSession(null); setSlideRead(null); setPendingAction(null); setError(null); setLoading(true);
     if (!sessionId) { setLoading(false); return; }
     const unsubscribe = subscribeLiveControl(sessionId, (value) => {
       if (generation !== accessGenerationRef.current) return;
@@ -182,12 +185,12 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
         const recent = pendingMediaObservations.current.filter(item => Date.now() - item.observedAt <= 3000);
         pendingMediaObservations.current = recent.filter(item => item.mediaGeneration > value.mediaGeneration);
         for (const item of recent.reverse()) recordMediaObservation(item);
-      } else { invalidate(); setSlides([]); setPendingAction(null); }
+      } else { invalidate(); setSlideRead(null); setPendingAction(null); }
       setSession(value);
       setLoading(false);
     }, () => {
       if (generation !== accessGenerationRef.current) return;
-      invalidate(); setSession(null); setSlides([]); setPendingAction(null);
+      invalidate(); setSession(null); setSlideRead(null); setPendingAction(null);
       setError(loadingError('session')); setLoading(false);
     });
     return () => { invalidate(); unsubscribe(); };
@@ -201,17 +204,18 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
   }, [sessionId, measure, latency]);
 
   useEffect(() => {
-    setSlides([]); setLoadedSlideSource(null);
+    setSlideRead(null);
     if (!session?.quizId) return;
     let active = true;
     const source = JSON.stringify([session.sessionId, session.quizId, session.snapshotId ?? null]);
     const unsubscribe = subscribeLiveControlSlides(session.quizId, value => {
       if (!active) return;
-      setSlides(value); setLoadedSlideSource(source);
+      setSlideRead({ source, slides: value });
     }, () => {
       if (!active) return;
       active = false;
-      setSlides([]); setLoadedSlideSource(null); setError(loadingError('slides'));
+      setSlideRead({ source, slides: null });
+      setError(null);
     }, session.snapshotId, session.sessionId);
     return () => { active = false; unsubscribe(); };
   }, [session?.sessionId, session?.quizId, session?.snapshotId, slideReadAttempt]);
@@ -472,11 +476,19 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
   // An empty array before the private read completes does not mean the show is
   // over. Keep both pointer and keyboard navigation unavailable until confirmed.
   if (!slidesReady) {
-    if (error?.technicalCode === 'LIVE_SLIDES_LOAD_FAILED') return <section className="focused-live-state">
-      <HumanError error={error} />
-      <button type="button" className="secondary-button" onClick={() => { setError(null); setSlideReadAttempt(attempt => attempt + 1); }}>Načíst obsah znovu</button>
+    const ended = session.status === 'ended';
+    const busy = pendingAction !== null || queueCount > 0;
+    return <section className="focused-live-state">
+      {ended ? <h1>Kvíz byl ukončen</h1> : currentRead || error
+        ? <HumanError error={error ?? loadingError('slides')} />
+        : <QuizLoading label="Načítám obsah kvízu…" />}
+      <Link className="secondary-link" to={session.eventId ? `/admin/events/${encodeURIComponent(session.eventId)}` : `/admin/quizzes/${encodeURIComponent(session.quizId)}`}>← Zpět na detail</Link>
+      {currentRead && <button type="button" className="secondary-button" disabled={busy} onClick={() => { setError(null); setSlideReadAttempt(attempt => attempt + 1); }}>Načíst obsah znovu</button>}
+      {!ended && can('event.live') && <details className="live-danger-area">
+        <summary>Další možnosti</summary>
+        <button type="button" className="danger-button" disabled={busy} onClick={() => void run(endQuiz, 'end')}>Ukončit kvíz</button>
+      </details>}
     </section>;
-    return <QuizLoading label="Načítám obsah kvízu…" />;
   }
 
   const mediaAlerts = activeMediaObservations.filter(item => item.mediaGeneration === session.mediaGeneration
