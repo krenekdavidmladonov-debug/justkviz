@@ -1,6 +1,5 @@
-import type { EditorAppearance, SlideDesign, ResultTemplates, PrintTemplate } from '@filmovy-kviz/quiz-domain';
+import { buildSemanticQuizModel, type EditorAppearance, type SlideDesign, type ResultTemplates, type PrintTemplate } from '@filmovy-kviz/quiz-domain';
 import type { EditorMutationResponse, EditorQuiz, EditorSlide } from './types';
-import { quizWithDraft } from '../preflight/validation';
 
 export interface PendingEditorEntry {
   readonly draft: EditorSlide | null;
@@ -21,14 +20,33 @@ export interface PendingMetadata {
 }
 
 export function overlayEntries(quiz: EditorQuiz, entries: EditorEntries): EditorQuiz {
-  return Object.values(entries).reduce((current, entry) => {
-    return quizWithDraft(current, {
-    title: current.title, description: current.description,
-    draft: entry.dirtySlide ? entry.draft : null,
-    ...(entry.pendingCreate === null ? {} : { pendingPosition: entry.pendingCreate.position }),
-    ...(entry.dirtyRound ? { roundId: entry.roundId, roundTitle: entry.roundTitle } : {}),
-    });
-  }, quiz);
+  const changes = Object.values(entries);
+  if (!changes.length) return quiz;
+  let slides = [...quiz.slides];
+  for (const { draft, dirtySlide, pendingCreate, dirtyRound, roundId, roundTitle } of changes) {
+    // A round rename compares headings against the state before this entry.
+    const round = dirtyRound && roundId !== undefined
+      ? buildSemanticQuizModel({ ...quiz, slides }).rounds.find(item => item.id === roundId) : undefined;
+    if (dirtySlide && draft) {
+      const position = draft.position - 1;
+      const index = slides[position]?.id === draft.id ? position : slides.findIndex(slide => slide.id === draft.id);
+      if (index >= 0) slides[index] = draft;
+      else if (pendingCreate) {
+        slides = slides.map(slide => slide.position >= pendingCreate.position ? { ...slide, position: slide.position + 1 } : slide);
+        slides.splice(pendingCreate.position - 1, 0, { ...draft, position: pendingCreate.position });
+      }
+    }
+    if (dirtyRound && roundId !== undefined) {
+      slides = slides.map(slide => {
+        if (slide.roundId !== roundId) return slide;
+        const heading = slide.id === round?.settingsSlide?.id || slide.kind === 'recap';
+        const rename = heading && !slide.customRoundHeading && (!slide.title || slide.title === round?.title);
+        return { ...slide, roundTitle, ...(rename ? { title: roundTitle } : {}) };
+      });
+    }
+  }
+  slides.sort((a, b) => a.position - b.position);
+  return { ...quiz, slides, slideCount: slides.length, questionCount: slides.filter(slide => slide.isQuestion).length };
 }
 
 interface SaveOperations {

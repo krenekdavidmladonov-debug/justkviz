@@ -60,7 +60,7 @@ import { hasSaveBlockingIssues, validateQuestion } from '../../features/editor/v
 import { defaultRules, generatedAgendaOptions } from '../../features/presentation/model';
 import { QuizPreflightPanel } from '../../features/preflight/QuizPreflightPanel';
 import type { PreflightFixTarget } from '../../features/preflight/types';
-import { quizWithDraft, runQuizPreflight } from '../../features/preflight/validation';
+import { runQuizPreflight } from '../../features/preflight/validation';
 import { QuizErrorState } from '../../features/quizzes/QuizErrorState';
 import { QuizLoading } from '../../features/quizzes/QuizLoading';
 import { QuizStatusControl } from '../../features/quizzes/QuizStatusControl';
@@ -311,42 +311,41 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     setPendingSelection(null);
   }, [blocker, continueAfterSave, pendingSelection]);
   const semantic = useMemo(() => quiz === null ? null : buildSemanticQuizModel(quiz), [quiz]);
-  const selectedRoundForDraft = semantic === null ? undefined : roundForSelection(selectedKey, semantic)
+  const selectedRound = semantic === null ? undefined : roundForSelection(selectedKey, semantic)
     ?? (selectedKey === 'draft' ? semantic.rounds.find((round) => round.id === draft?.roundId) : undefined);
   const workingCopy = { quiz, draft, dirtySlide, dirtyRound, dirtyQuiz, selectedKey, roundTitle, pendingCreate,
-    roundId: selectedRoundForDraft?.id, metadata: settings };
+    roundId: selectedRound?.id, metadata: settings };
   const driveWorkingCopy = useRef(workingCopy);
   driveWorkingCopy.current = workingCopy;
   const parkedQuiz = useMemo(() => quiz && overlayEntries(quiz, parked), [quiz, parked]);
-  const preflightQuiz = useMemo(() => {
-    if (!parkedQuiz || !dirty) return parkedQuiz;
-    return quizWithDraft({ ...parkedQuiz, defaultAppearance: appearance, defaultDesign, resultTemplates, printTemplate }, {
-      title,
-      description,
-      draft: dirtySlide || dirtyRound ? draft : null,
-      ...(pendingCreate === null || !dirtySlide ? {} : { pendingPosition: pendingCreate.position }),
-      ...(dirtyRound && selectedRoundForDraft !== undefined
-        ? { roundId: selectedRoundForDraft.id, roundTitle }
-        : {}),
-    });
-  }, [appearance, defaultDesign, description, dirty, dirtyRound, dirtySlide, draft, parkedQuiz, pendingCreate, printTemplate, resultTemplates, roundTitle, selectedRoundForDraft, title]);
   const outlineModel = useMemo(() => {
     if (!quiz || !parkedQuiz || parkedQuiz === quiz) return semantic;
     // New slides have their own draft row until saved.
     const existing = Object.entries(parked).filter(([, entry]) => entry.pendingCreate === null);
     return buildSemanticQuizModel(existing.length === Object.keys(parked).length ? parkedQuiz : overlayEntries(quiz, Object.fromEntries(existing)));
   }, [quiz, parkedQuiz, parked, semantic]);
-  const validationSnapshot = useMemo(() => preflightQuiz === null ? null : { quiz: preflightQuiz, dirty }, [preflightQuiz, dirty]);
+  const validationDraft = useMemo(() => dirty ? {
+    settings, active: { draft, dirtySlide: dirtySlide || dirtyRound, dirtyRound, roundId: selectedRound?.id, roundTitle,
+      pendingCreate: dirtySlide ? pendingCreate : null },
+  } : null, [dirty, dirtyRound, dirtySlide, draft, pendingCreate, roundTitle, selectedRound, settings]);
+  const validationSnapshot = useMemo(() => parkedQuiz && { parkedQuiz, validationDraft }, [parkedQuiz, validationDraft]);
   const [checkedSnapshot, setCheckedSnapshot] = useState<typeof validationSnapshot>(null);
   useEffect(() => {
     const timer = window.setTimeout(() => setCheckedSnapshot(validationSnapshot), 220);
     return () => window.clearTimeout(timer);
   }, [validationSnapshot]);
-  const validationPending = validationSnapshot !== checkedSnapshot;
-  const preflightResult = useMemo(() => checkedSnapshot === null ? null : runQuizPreflight(checkedSnapshot.quiz, {
-    source: checkedSnapshot.dirty ? 'LOCAL_DRAFT' : 'SAVED_QUIZ',
-    hasUnsavedChanges: checkedSnapshot.dirty,
-  }), [checkedSnapshot]);
+  const preflight = useMemo(() => {
+    if (!checkedSnapshot) return null;
+    const { parkedQuiz: base, validationDraft: edits } = checkedSnapshot;
+    let current = base;
+    if (edits) {
+      const { appearance, defaultDesign = {}, resultTemplates = {}, printTemplate = {}, ...meta } = edits.settings;
+      current = overlayEntries({ ...base, ...meta, defaultAppearance: appearance, defaultDesign, resultTemplates, printTemplate }, { active: edits.active });
+    }
+    return { quiz: current, result: runQuizPreflight(current, {
+      source: edits ? 'LOCAL_DRAFT' : 'SAVED_QUIZ', hasUnsavedChanges: !!edits,
+    }) };
+  }, [checkedSnapshot]);
 
   const reload = useCallback(async (preferredKey = 'quiz', preferredSlideId?: string): Promise<EditorQuiz | null> => {
     const attempt = ++loadGeneration.current;
@@ -517,7 +516,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     if (dirtySlide || dirtyRound || saveAs !== undefined) entries[selectedKey] = {
       draft: draft !== null && saveAs !== undefined ? { ...draft, authoringStatus: saveAs } : draft,
       dirtySlide: dirtySlide || saveAs !== undefined, dirtyRound, roundTitle,
-      roundId: selectedRoundForDraft?.id, pendingCreate,
+      roundId: selectedRound?.id, pendingCreate,
     };
     for (const [key, entry] of Object.entries(entries)) {
       const persisted = entry.draft ? semantic.slideById.get(entry.draft.id) : undefined;
@@ -599,7 +598,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     } catch (saveError) {
       setSaveFailed(true); setError(safeErrorMessage(saveError)); return null;
     } finally { savePending.current = false; setSaving(false); }
-  }, [settings, can, dirtyQuiz, dirtyRound, dirtySlide, draft, driveEnabled, driveImports.entries.length, driveImports.queueSavedSlides, leaving, pendingCreate, quiz, editingDisabled, reload, roundTitle, selectedKey, selectedRoundForDraft, semantic, setParked]);
+  }, [settings, can, dirtyQuiz, dirtyRound, dirtySlide, draft, driveEnabled, driveImports.entries.length, driveImports.queueSavedSlides, leaving, pendingCreate, quiz, editingDisabled, reload, roundTitle, selectedKey, selectedRound, semantic, setParked]);
 
   useEffect(() => {
     const keyboardSave = (event: KeyboardEvent) => {
@@ -663,7 +662,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     const entries = { ...parkedRef.current };
     delete entries[selectedKey];
     if (dirtySlide || dirtyRound) entries[selectedKey] = { draft, dirtySlide, dirtyRound, roundTitle,
-      roundId: selectedRoundForDraft?.id, pendingCreate };
+      roundId: selectedRound?.id, pendingCreate };
     setParked(entries);
     setSelectedKey(key);
     if (window.matchMedia('(max-width: 767px)').matches) setActivePanel('content');
@@ -849,8 +848,6 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
 
   if (practicing) return <QuizPractice quiz={quiz} onClose={() => { restorePracticeFocus.current = true; setPracticing(false); }} />;
 
-  const selectedRound = roundForSelection(selectedKey, semantic)
-    ?? (selectedKey === 'draft' ? semantic.rounds.find((round) => round.id === draft?.roundId) : undefined);
   const selectedQuestion = draft === null ? undefined : semantic.questionBySlideId.get(draft.id);
   const isLocalQuestion = selectedKey === 'draft' && pendingCreate?.semanticKey === 'draft'
     && draft?.isQuestion === true && !semantic.slideById.has(draft.id);
@@ -963,11 +960,11 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
 
       {preflightOpen && (
         <div className="editor-preflight-shell">
-          {validationPending || preflightResult === null ? <p role="status">Aktualizuji připravenost podle rozepsaných změn…</p> : <QuizPreflightPanel
+          {validationSnapshot !== checkedSnapshot || !preflight ? <p role="status">Aktualizuji připravenost podle rozepsaných změn…</p> : <QuizPreflightPanel
             quizId={quiz.id}
             answersReadable={can('quiz.answers.read')}
-            quiz={checkedSnapshot?.quiz}
-            result={preflightResult}
+            quiz={preflight.quiz}
+            result={preflight.result}
             mediaImports={driveImports.entries}
             onFix={openPreflightFix}
           />}

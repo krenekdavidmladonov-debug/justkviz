@@ -16,6 +16,26 @@ it('overlays all pending content without modifying the saved baseline', () => {
   expect(overlayEntries(base, entries).slides.map(s => s.text)).toEqual(['a changed', 'b changed']);
   expect(base.slides.map(s => s.text)).toEqual(['a', 'b']);
 });
+it('keeps the latest edit by id across insertions and updates automatic round headings only', () => {
+  const settings = { ...slide('a'), kind: 'round' as const, storedKind: 'round', roundId: 'r', title: 'Old', roundTitle: 'Old', isQuestion: false };
+  const recap = { ...slide('b'), kind: 'recap' as const, storedKind: 'recap', roundId: 'r', title: 'Old', customRoundHeading: true, isQuestion: false };
+  const entry = entries['slide:a']!;
+  const current = overlayEntries({ ...base, slides: [recap, settings] }, {
+    insert: { ...entry, draft: slide('c'), pendingCreate: { position: 2, semanticKey: 'round:r' } },
+    first: { ...entry, draft: { ...recap, position: 3, text: 'first', roundTitle: 'Old' } },
+    last: { ...entry, draft: { ...recap, position: 3, text: 'last', roundTitle: 'Old' } },
+    rename: { ...entry, dirtySlide: false, dirtyRound: true, roundId: 'r', roundTitle: 'New' },
+  });
+  expect(current).toMatchObject({ slideCount: 3, questionCount: 1, slides: [
+    { id: 'a', position: 1, title: 'New' }, { id: 'c', position: 2 }, { id: 'b', position: 3, title: 'Old', roundTitle: 'New', text: 'last' },
+  ] });
+  expect([settings.title, recap.position]).toEqual(['Old', 2]);
+});
+it('keeps an inserted slide ahead of an older draft with the same position', () => {
+  const older = entries['slide:b']!;
+  const insert = { ...older, draft: slide('new'), pendingCreate: { position: 2, semanticKey: 'draft' } };
+  expect(overlayEntries(base, { insert, older }).slides.map(s => s.id)).toEqual(['a', 'new', 'b']);
+});
 it('saves multiple items using each acknowledged revision', async () => {
   const ops = operations(), saved = await saveEditorEntries(base, entries, null, ops);
   expect(ops.updateSlide.mock.calls.map(c => c[1])).toEqual([7, 8]);
