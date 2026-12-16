@@ -45,9 +45,18 @@ describe('owned media contract', () => {
   });
   test('binding rejects cross-quiz, unresolved, wrong kind and conflicting roles across slides', async () => {
     let data: Record<string,unknown> = {quizId:'quiz-1',status:'ready',generation:'123',kind:'image',contentType:'image/png',size:20};
-    const tx={get:()=>Promise.resolve({data:()=>data})} as unknown as Parameters<typeof assertQuizAssets>[0], db={doc:(path:string)=>path} as unknown as Parameters<typeof assertQuizAssets>[1];
+    const second = 'b'.repeat(64);
+    let missing = false;
+    const getAll = vi.fn((...paths: string[]) => Promise.resolve(paths.map(path => ({
+      id: path.split('/').at(-1), data: () => missing && path.endsWith(second) ? undefined : data,
+    }))));
+    const tx={getAll} as unknown as Parameters<typeof assertQuizAssets>[0], db={doc:(path:string)=>path} as unknown as Parameters<typeof assertQuizAssets>[1];
     const bind=(slides:Record<string,unknown>[])=>assertQuizAssets(tx,db,'quiz-1',slides);
-    await expect(bind([{kind:'image',questionImage:reference,answerImage:reference,backgroundImage:reference}])).resolves.toBeUndefined();
+    const two = [{kind:'image', questionImage:reference, answerImage:reference, backgroundImage:quizAssetReference('quiz-1',second)}];
+    await expect(bind(two)).resolves.toBeUndefined();
+    expect(getAll).toHaveBeenCalledExactlyOnceWith('quizzes/quiz-1/mediaAssets/' + 'a'.repeat(64), 'quizzes/quiz-1/mediaAssets/' + second);
+    missing = true;
+    await expect(bind(two)).rejects.toMatchObject({code:'failed-precondition'});
     await expect(bind([{kind:'image',questionImage:reference},{kind:'audio',mediaSource:reference}])).rejects.toMatchObject({code:'invalid-argument'});
     for(const slide of [{kind:'audio',questionImage:reference,mediaSource:reference},{kind:'image',questionImage:reference.replace('quiz-1','quiz-2')}]) await expect(bind([slide])).rejects.toMatchObject({code:'invalid-argument'});
     data={...data,status:'uploading'};await expect(bind([{kind:'image',questionImage:reference}])).rejects.toMatchObject({code:'failed-precondition'});

@@ -66,8 +66,8 @@ export async function assertQuizAssets(transaction: Transaction, db: Firestore, 
       for (const source of [normalized.backgroundImage, normalized.logoImage]) {
         if (!source?.startsWith('quiz-asset:')) continue;
         const asset = parseQuizAsset(source);
-        if (!asset || asset.quizId !== quizId || (sources.has(source) && sources.get(source) !== 'image')) throw new HttpsError('invalid-argument', 'Asset nepatří do tohoto kvízu.');
-        sources.set(source, 'image');
+        if (!asset || asset.quizId !== quizId || (sources.has(asset.assetId) && sources.get(asset.assetId) !== 'image')) throw new HttpsError('invalid-argument', 'Asset nepatří do tohoto kvízu.');
+        sources.set(asset.assetId, 'image');
       }
     }
     for (const field of ['questionImage', 'mediaSource', 'answerImage', 'backgroundImage']) {
@@ -78,14 +78,15 @@ export async function assertQuizAssets(transaction: Transaction, db: Firestore, 
         || (field === 'mediaSource' && !['audio','music','video','youtube'].includes(String(slide.kind)))
         || (field === 'questionImage' && !['image','picture','photo'].includes(String(slide.kind)))) throw new HttpsError('invalid-argument', 'Asset nepatří do této otázky a kvízu.');
       const expectedKind = field === 'mediaSource' ? (['video','youtube'].includes(String(slide.kind)) ? 'video' : 'audio') : 'image';
-      if (sources.has(value) && sources.get(value) !== expectedKind) throw new HttpsError('invalid-argument', 'Asset má neslučitelné role.');
-      sources.set(value, expectedKind);
+      if (sources.has(asset.assetId) && sources.get(asset.assetId) !== expectedKind) throw new HttpsError('invalid-argument', 'Asset má neslučitelné role.');
+      sources.set(asset.assetId, expectedKind);
     }
     if (Array.isArray(slide.media) && slide.media.some((entry: unknown) => entry && typeof entry === 'object' && 'source' in entry && typeof entry.source === 'string' && entry.source.startsWith('quiz-asset:'))) throw new HttpsError('invalid-argument', 'Vlastní asset patří do normalizovaného pole otázky.');
   }
-  for (const [source, kind] of sources) {
-    const asset = parseQuizAsset(source)!;
-    const data = (await transaction.get(db.doc('quizzes/' + quizId + '/mediaAssets/' + asset.assetId))).data();
+  if (!sources.size) return;
+  const refs = [...sources.keys()].map(id => db.doc(`quizzes/${quizId}/mediaAssets/${id}`));
+  for (const snapshot of await transaction.getAll(...refs)) {
+    const data = snapshot.data(), kind = sources.get(snapshot.id);
     if (!data || typeof data.generation !== 'string' || data.status !== 'ready' || data.quizId !== quizId || data.kind !== kind || !validOwnedMedia(data.kind, data.contentType, data.size)) throw new HttpsError('failed-precondition', 'Médium ještě není připravené pro otázku.');
   }
 }
