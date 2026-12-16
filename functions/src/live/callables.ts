@@ -2,9 +2,9 @@ import { expectedRevision, isObject, nonNegativeInteger, requiredId } from '../r
 import { loadSlidePromptImages, loadUpcomingImages } from './upcoming-images.js';
 import { assertPlayableQuizSource } from '../quizzes/playable.js';
 import { getApps, initializeApp } from 'firebase-admin/app';
-import { FieldValue, getFirestore, Timestamp, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore, Timestamp, type DocumentSnapshot, type DocumentReference, type Transaction } from 'firebase-admin/firestore';
 import { HttpsError, type CallableRequest } from 'firebase-functions/v2/https';
-import { accessActor, securedOnCall, runAccessTransaction } from '../access/authorization.js';
+import { type AccessRead, accessActor, securedOnCall, runAccessTransaction } from '../access/authorization.js';
 import { parseAnswerYoutubeClip, canHideInfoSlide, eventDisposition, resolveLegacySlideAppearance, normalizeResultPagination, parseShowCue } from '@filmovy-kviz/quiz-domain';
 import { verifiedOriginalYoutubeSource } from '../media/original-source.js';
 import { resolveOriginalImages } from '../media/original-images.js';
@@ -30,14 +30,11 @@ if (getApps().length === 0) initializeApp();
 const db = getFirestore();
 const callableOptions = { region: 'europe-west1', cors: true } as const;
 
-type StaffRole = 'admin' | 'moderator';
 type MutationKind =
   | 'go-to-slide' | 'next-slide' | 'previous-slide'
   | 'reveal-answer' | 'hide-answer' | 'select-recap-question'
   | 'play-media' | 'stop-media' | 'replay-media' | 'finish-media'
   | 'start-intro' | 'end-session';
-
-interface StaffActor { readonly uid: string; readonly role: StaffRole }
 
 interface ControlResponse {
   readonly sessionId: string;
@@ -51,9 +48,7 @@ interface ControlResponse {
   readonly revision: number;
 }
 
-export function authorizeStaff(auth: CallableRequest<unknown>['auth']): StaffActor {
-  return accessActor(auth);
-}
+export { accessActor as authorizeStaff };
 
 function snapshotData(snapshot: DocumentSnapshot, location: string): Record<string, unknown> {
   const value: unknown = snapshot.data();
@@ -220,13 +215,13 @@ function mapError(error: unknown): never {
 
 export const createLiveSession = securedOnCall('createLiveSession', callableOptions, async (request): Promise<ControlResponse> => {
   try {
-    const actor = authorizeStaff(request.auth);
+    const actor = accessActor(request.auth);
     const quizId = requiredId(request.data, 'quizId');
     const quizRef = db.collection('quizzes').doc(quizId);
     const sessionRef = db.collection('sessions').doc();
     const publicRef = db.collection('publicSessions').doc(sessionRef.id);
-    return await runAccessTransaction(db, async (transaction) => {
-      const quizSnapshot = await transaction.get(quizRef);
+    return await runAccessTransaction(db, async (transaction, read) => {
+      const quizSnapshot = await read(quizRef);
       if (!quizSnapshot.exists) throw new LiveSessionError('not-found', 'Quiz was not found.');
       const quiz = snapshotData(quizSnapshot, 'Quiz');
       const slideCount = requiredNumber(quiz, 'slideCount', 'Quiz');
@@ -247,6 +242,17 @@ export const createLiveSession = securedOnCall('createLiveSession', callableOpti
   } catch (error) { return mapError(error); }
 });
 
+async function controlledSession(read: AccessRead, ref: DocumentReference, completeEvent = false) {
+  const session = parseSession(await read(ref));
+  const event = session.eventId ? (await read(db.doc('events/' + session.eventId))).data() : undefined;
+  const replayedCompletion = completeEvent && session.status === 'ended' && event?.lifecycleStatus === 'completed' && eventDisposition(event) === 'active';
+  if (session.eventId && (!event || event.liveSessionId !== session.sessionId || !isObject(event.quizAssignment)
+    || event.quizAssignment.snapshotId !== session.snapshotId || (!replayedCompletion && !['ready', 'live', 'finalizing'].includes(event.lifecycleStatus as string)))) {
+    throw new HttpsError('failed-precondition', 'Akce není dostupná.');
+  }
+  return { session, event, replayedCompletion };
+}
+
 async function mutateSession(request: CallableRequest<unknown>, kind: MutationKind): Promise<ControlResponse> {
   try {
     const completeEvent = isObject(request.data) && request.data.completeEvent === true;
@@ -256,7 +262,7 @@ async function mutateSession(request: CallableRequest<unknown>, kind: MutationKi
       const direction = requestedNavigationDirection(request.data);
       if (direction !== undefined) kind = direction === 1 ? 'next-slide' : 'previous-slide';
     }
-    const actor = authorizeStaff(request.auth);
+    const actor = accessActor(request.auth);
     const sessionId = requiredId(request.data, 'sessionId');
     const revision = expectedRevision(request.data);
     const requested = kind === 'go-to-slide' || kind === 'select-recap-question' ? requestedPosition(request.data) : undefined;
@@ -265,17 +271,11 @@ async function mutateSession(request: CallableRequest<unknown>, kind: MutationKi
     if (mode !== undefined && mode !== 'clip' && mode !== 'original' && mode !== 'answer') throw new HttpsError('invalid-argument', 'Unsupported playback mode.');
     const sessionRef = db.collection('sessions').doc(sessionId);
     const publicRef = db.collection('publicSessions').doc(sessionId);
-    return await runAccessTransaction(db, async (transaction) => {
-      const session = parseSession(await transaction.get(sessionRef));
-      const boundEvent = session.eventId ? (await transaction.get(db.doc('events/' + session.eventId))).data() : undefined;
-      if (session.eventId) {
-        const event = boundEvent;
-        const replayedCompletion = completeEvent && session.status === 'ended' && event?.lifecycleStatus === 'completed' && eventDisposition(event) === 'active';
-        if (!event || event.liveSessionId !== sessionId || !isObject(event.quizAssignment) || event.quizAssignment.snapshotId !== session.snapshotId || (!replayedCompletion && !['ready', 'live', 'finalizing'].includes(event.lifecycleStatus as string))) throw new HttpsError('failed-precondition', 'Akce není dostupná.');
-        if (replayedCompletion) {
-          if (revision !== session.revision && revision !== session.revision - 1) throw new LiveSessionError('aborted', 'Live session changed.');
-          return response(session);
-        }
+    return await runAccessTransaction(db, async (transaction, read) => {
+      const { session, event: boundEvent, replayedCompletion } = await controlledSession(read, sessionRef, completeEvent);
+      if (replayedCompletion) {
+        if (revision !== session.revision && revision !== session.revision - 1) throw new LiveSessionError('aborted', 'Live session changed.');
+        return response(session);
       }
       let closing: Awaited<ReturnType<typeof eventSessions>> | undefined;
       let eventRevision = 0, capabilityVersion = 0;
@@ -360,18 +360,14 @@ async function mutateSession(request: CallableRequest<unknown>, kind: MutationKi
 
 export const reportMediaPlayback = securedOnCall('reportMediaPlayback', callableOptions, async (request): Promise<ControlResponse> => {
   try {
-    const actor = authorizeStaff(request.auth);
+    const actor = accessActor(request.auth);
     const sessionId = requiredId(request.data, 'sessionId');
     const generation = nonNegativeInteger(request.data, 'mediaGeneration');
     const playbackState = requestedPlaybackState(request.data);
     const sessionRef = db.collection('sessions').doc(sessionId);
     const publicRef = db.collection('publicSessions').doc(sessionId);
-    return await runAccessTransaction(db, async (transaction) => {
-      const session = parseSession(await transaction.get(sessionRef));
-      if (session.eventId) {
-        const event = (await transaction.get(db.doc('events/' + session.eventId))).data();
-        if (!event || event.liveSessionId !== sessionId || !isObject(event.quizAssignment) || event.quizAssignment.snapshotId !== session.snapshotId || !['ready', 'live', 'finalizing'].includes(event.lifecycleStatus as string)) throw new HttpsError('failed-precondition', 'Akce není dostupná.');
-      }
+    return await runAccessTransaction(db, async (transaction, read) => {
+      const { session } = await controlledSession(read, sessionRef);
       if (session.interimResults || session.finalReveal?.visible || session.status !== 'active' || generation !== session.mediaGeneration) {
         throw new LiveSessionError('aborted', 'A stale media callback was ignored.');
       }
