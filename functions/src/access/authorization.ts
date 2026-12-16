@@ -1,7 +1,7 @@
 import { isCallableWarmup, warmupResponse } from '../warmup/ping.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { getAuth } from 'firebase-admin/auth';
-import { getFirestore, type Firestore, type Transaction } from 'firebase-admin/firestore';
+import { getFirestore, type DocumentReference, type DocumentSnapshot, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import { HttpsError, onCall, type CallableOptions, type CallableRequest } from 'firebase-functions/v2/https';
 import { eventDisposition, hasPermission, scopeAllows, type Membership, type Permission } from '@filmovy-kviz/quiz-domain';
 import { assertEventOperational, assertEventReadable, isCompletedEventHide } from '../events/guards.js';
@@ -72,14 +72,19 @@ const live = ['createLiveSession', 'endLiveSession', 'finishMedia', 'goToSlide',
 const eventLive = ['createEventLiveSession', 'previewInterimResults', 'controlInterimResults', 'previewFinalResults', 'controlFinalReveal', 'configureEventShow', 'readEventShowPreferences'];
 const email = ['previewEventTeamMessage', 'createEventTeamMessage', 'listEventTeamMessages', 'getEventTeamMessage'];
 /** Every legacy staff callable is enumerated here; unknown names fail closed. */
-export async function authorizeOperation(name: string, request: CallableRequest, tx?: Transaction): Promise<Membership> {
+export async function authorizeOperation(name: string, request: CallableRequest, tx?: Transaction, checked?: Map<string, DocumentSnapshot>): Promise<Membership> {
+  async function read(ref: DocumentReference) {
+    const snapshot = tx ? await tx.get(ref) : await ref.get();
+    checked?.set(ref.path, snapshot);
+    return snapshot.data();
+  }
   const data = request.data as Record<string, unknown> | undefined;
   const quiz = (): Resource => ({ kind: 'quiz', id: resourceId(data?.quizId) });
   const event = (): Resource => ({ kind: 'event', id: resourceId(data?.eventId) });
   const activeQuiz = async (required: readonly Permission[]) => {
     const resource = quiz(), member = await authorize(request.auth, required, resource, tx);
     const ref = getFirestore().doc(`quizzes/${resource.id}`);
-    assertQuizActive((tx ? await tx.get(ref) : await ref.get()).data());
+    assertQuizActive(await read(ref));
     return member;
   };
   if (name === 'trashQuiz' || name === 'restoreQuiz') return authorize(request.auth, ['quiz.read', 'quiz.delete'], quiz(), tx);
@@ -92,7 +97,7 @@ export async function authorizeOperation(name: string, request: CallableRequest,
     const resource = event();
     await authorize(request.auth, ['event.read'], resource, tx);
     const ref = getFirestore().doc(`events/${resource.id}`);
-    const stored = (tx ? await tx.get(ref) : await ref.get()).data();
+    const stored = await read(ref);
     if (stored && 'contactRetention' in stored && email.includes(name)) throw new HttpsError('failed-precondition', 'E-mailové podklady už nejsou dostupné.');
     if (!(stored && name === 'configureEventRegistration' && isCompletedEventHide(stored, data))) assertEventOperational(stored);
   }
@@ -128,12 +133,12 @@ export async function authorizeOperation(name: string, request: CallableRequest,
   if (live.includes(name)) {
     if (name === 'createLiveSession') return activeQuiz(['quiz.read', 'event.live']);
     const ref = getFirestore().doc(`sessions/${resourceId(data?.sessionId)}`);
-    const session = (tx ? await tx.get(ref) : await ref.get()).data();
+    const session = await read(ref);
     if (!session) throw new HttpsError('permission-denied', 'Moderování není dostupné.');
     const eventBound = typeof session.eventId === 'string';
     if (eventBound && tx) {
       const eventRef = getFirestore().doc(`events/${resourceId(session.eventId)}`);
-      const event = (await tx.get(eventRef)).data();
+      const event = await read(eventRef);
       const replayedCompletion = name === 'endLiveSession' && data?.completeEvent === true && session.status === 'ended' && event?.lifecycleStatus === 'completed' && eventDisposition(event) === 'active';
       if (!replayedCompletion) assertEventOperational(event);
     }
@@ -173,12 +178,14 @@ export function securedOnCall<T>(name: string, options: CallableOptions, handler
     });
   });
 }
-/** Reading authority in the same transaction makes revocation conflict with a delayed write. */
-export function runAccessTransaction<T>(db: Firestore, handler: (tx: Transaction) => Promise<T>): Promise<T> {
+export type AccessRead = (ref: DocumentReference) => Promise<DocumentSnapshot>;
+/** Only reuse snapshots read by authorization in this attempt. Firestore may retry the callback. */
+export function runAccessTransaction<T>(db: Firestore, handler: (tx: Transaction, read: AccessRead) => Promise<T>): Promise<T> {
   return db.runTransaction(async tx => {
     const current = context.getStore();
-    if (current) current.member = await authorizeOperation(current.name, current.request, tx);
-    return handler(tx);
+    const checked = new Map<string, DocumentSnapshot>();
+    if (current) current.member = await authorizeOperation(current.name, current.request, tx, checked);
+    return handler(tx, async ref => checked.get(ref.path) ?? tx.get(ref));
   });
 }
 export function grantCreatedResource(tx: Transaction, kind: 'quiz' | 'event', id: string) {

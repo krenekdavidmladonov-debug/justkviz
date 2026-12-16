@@ -33,7 +33,7 @@ vi.mock('../functions/node_modules/firebase-admin/lib/esm/auth/index.js', () => 
 const { trashQuiz, restoreQuiz } = await import('../functions/src/quizzes/management');
 const { assertQuizActive, quizDisposition } = await import('../functions/src/quizzes/guards');
 const { readAccessData } = await import('../functions/src/access/reads');
-const { authorizeOperation } = await import('../functions/src/access/authorization');
+const { authorizeOperation, runAccessTransaction, securedOnCall } = await import('../functions/src/access/authorization');
 const auth = { uid: 'staff', token: { email_verified: true, auth_time: 100, role: 'admin' } };
 const request = (data: Record<string, unknown>) => ({ data, auth }) as unknown as Parameters<typeof trashQuiz.run>[0];
 const invoke = (target: typeof trashQuiz, revision = 0) => target.run(request({ quizId: 'q', expectedRevision: revision }));
@@ -47,6 +47,26 @@ beforeEach(() => {
     'quizzes/q/slides/slide': { position: 1, kind: 'question', correctAnswer: 'private', mediaSource: 'quiz-asset://q/asset' },
     'quizzes/q/mediaAssets/asset': { generation: '123', status: 'ready' }, 'publicSessions/sentinel': { revision: 9 } };
   store.writes = []; store.beforeTransaction = undefined; member();
+});
+
+test('reuses authorized reads only inside one transaction attempt, even if the SDK retries with the same object', async () => {
+  const get = vi.fn(read);
+  const retry = { runTransaction: async (run: (tx: { get: typeof get }) => Promise<unknown>) => {
+    const tx = { get };
+    await run(tx);
+    member({ status: 'suspended' });
+    return run(tx);
+  } } as unknown as Parameters<typeof runAccessTransaction>[0];
+  const handler = vi.fn();
+  const edit = securedOnCall('updateQuizSlide', {}, () => runAccessTransaction(retry, async (_tx, readChecked) => {
+    handler();
+    const quiz = await readChecked(database.doc('quizzes/q') as unknown as Parameters<typeof readChecked>[0]);
+    expect(quiz.id).toBe('q');
+    expect(get.mock.calls.filter(([doc]) => doc.path === 'quizzes/q')).toHaveLength(1);
+  }));
+  await expect(edit.run(request({ quizId: 'q' }))).rejects.toMatchObject({ code: 'permission-denied' });
+  expect(handler).toHaveBeenCalledOnce();
+  expect(get.mock.calls.filter(([doc]) => doc.path === 'memberships/staff')).toHaveLength(2);
 });
 
 test('legacy root soft delete/restore advances revision and preserves source, media and public records', async () => {
