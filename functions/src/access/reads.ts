@@ -37,6 +37,7 @@ function stored(doc: DocumentSnapshot) {
 }
 const quizFields = ['title', 'description', 'status', 'revision', 'disposition', 'trashedAt', 'trashedBy', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy', 'roundCount', 'questionCount', 'slideCount'];
 const roundFields = ['title', 'type', 'position', 'questionCount', 'slideCount'];
+const questionFields = ['prompt', 'type', 'position'];
 const eventFields = ['description', 'disposition', 'previousDisposition', 'trashedAt', 'archivedAt', 'title', 'startsAt', 'timeZone', 'teamCapacity', 'peopleCapacity', 'teamSizeMin', 'teamSizeMax', 'acceptedTeams', 'acceptedPeople', 'registrationPublished', 'registrationOpensAt', 'registrationClosesAt', 'registrationStatus', 'lifecycleStatus', 'revision', 'liveSessionId', 'createdBy'];
 function eventView(data: Record<string, unknown>, member: Membership) {
   return { ...pick(data, eventFields), pricing: storedEventPricing(data.pricing), cancellation: data.cancellation ? pick(data.cancellation as Record<string, unknown>, ['at', 'by', 'publicMessage', ...(hasPermission(member, 'event.manage') || hasPermission(member, 'event.notes.read') ? ['reason'] : [])]) : null, venue: pick((data.venue ?? {}) as Record<string, unknown>, ['name', 'publicLocation']),
@@ -108,25 +109,31 @@ export const readAccessData = onCall({ region: 'europe-west1', cors: true, maxIn
         tx.get(ref),
         tx.get(ref.collection('slides').orderBy('position').limit(401)),
         data.operation === 'editor' || data.operation === 'quiz'
-          ? tx.get(ref.collection('rounds').orderBy('position').limit(401)).then(snapshot => snapshot.docs) : [],
+          ? tx.get(ref.collection('rounds').orderBy('position').limit(401).select(...(data.operation === 'editor' ? ['title'] : roundFields))).then(snapshot => snapshot.docs) : [],
       ]);
       const root = stored(quiz);
       if (slides.size > 400) throw new HttpsError('resource-exhausted', 'Kvíz je příliš velký.');
-      const mapped = slides.docs.map(d => slideView(d.id, d.data(), member.permissions.includes('quiz.answers.read'), member.permissions.includes('quiz.notes.read')));
+      const answers = member.permissions.includes('quiz.answers.read'), notes = member.permissions.includes('quiz.notes.read');
+      const mapped = slides.docs.map(d => slideView(d.id, d.data(), answers, notes));
       if (data.operation === 'quizSlides') return wire(mapped);
       if (data.operation === 'mediaAssets') {
         const assets = await tx.get(ref.collection('mediaAssets').limit(201));
         if (assets.size > 200) throw new HttpsError('resource-exhausted', 'Příliš mnoho médií.');
         const defaults = normalizeSlideDesign(root.defaultDesign), templates = normalizeResultTemplates(root.resultTemplates);
         const visibleSources = new Set([normalizePrintTemplate(root.printTemplate).logoImage, defaults.backgroundImage, defaults.logoImage, templates.interim?.design?.backgroundImage, templates.interim?.design?.logoImage, templates.final?.design?.backgroundImage, templates.final?.design?.logoImage, ...mapped.flatMap(s => [s.backgroundImage, s.questionImage, s.answerImage, s.mediaSource, s.design?.backgroundImage, s.design?.logoImage, s.answerDesign?.backgroundImage, s.answerDesign?.logoImage, ...s.media.map(m => m.source)])]);
-        return wire(assets.docs.filter(d => member.permissions.includes('quiz.answers.read') || visibleSources.has(quizAssetReference(quizId, d.id))).map(d => ({ id: d.id, data: pick(d.data(), ['quizId', 'assetId', 'kind', 'contentType', 'size', 'status', 'createdBy', 'createdAt', 'generation']) })));
+        return wire(assets.docs.filter(d => answers || visibleSources.has(quizAssetReference(quizId, d.id))).map(d => ({ id: d.id, data: pick(d.data(), ['quizId', 'assetId', 'kind', 'contentType', 'size', 'status', 'createdBy', 'createdAt', 'generation']) })));
       }
-      const titles = new Map(rounds.map(d => [d.id, String(d.data().title ?? '')]));
-      if (data.operation === 'editor') return wire({ ...mapEditorQuiz(quizId, root, mapped.map(s => s.roundTitle !== undefined || !s.roundId ? s : { ...s, roundTitle: titles.get(s.roundId) })), scoringRounds: scoringRoundsFromSlides(mapped, rounds.map(row => row.id)) });
-      const roundViews = [];
-      for (const round of rounds) {
-        const questions = await tx.get(round.ref.collection('questions').orderBy('position').limit(401));
-        roundViews.push({ id: round.id, data: pick(round.data(), roundFields), questions: questions.docs.map(q => ({ id: q.id, data: pick(q.data(), ['prompt', 'type', 'position']) })) });
+      if (data.operation === 'editor') {
+        const titles = new Map(rounds.map(d => [d.id, String(d.data().title ?? '')]));
+        const editorSlides = mapped.map(s => s.roundTitle !== undefined || !s.roundId ? s : { ...s, roundTitle: titles.get(s.roundId) });
+        return wire({ ...mapEditorQuiz(quizId, root, editorSlides), scoringRounds: scoringRoundsFromSlides(mapped, rounds.map(row => row.id)) });
+      }
+      const roundViews = [], batchSize = 8;
+      for (let i = 0; i < rounds.length; i += batchSize) {
+        roundViews.push(...await Promise.all(rounds.slice(i, i + batchSize).map(async round => {
+          const questions = await tx.get(round.ref.collection('questions').orderBy('position').limit(401).select(...questionFields));
+          return { id: round.id, data: pick(round.data(), roundFields), questions: questions.docs.map(q => ({ id: q.id, data: pick(q.data(), questionFields) })) };
+        })));
       }
       return wire({ id: quizId, data: pick(root, quizFields), rounds: roundViews });
     }

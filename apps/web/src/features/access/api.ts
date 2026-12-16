@@ -12,7 +12,12 @@ function decode(value: unknown): unknown {
   if (value && typeof value === 'object') {
     const record = value as Record<string, unknown>;
     if (typeof record.$timestamp === 'number' && Object.keys(record).length === 1) return Timestamp.fromMillis(record.$timestamp);
-    return Object.fromEntries(Object.entries(record).map(([k, v]) => [k, decode(v)]));
+    const decoded = { ...record };
+    for (const key of Object.keys(record)) {
+      const field = record[key];
+      if (field && typeof field === 'object') decoded[key] = decode(field);
+    }
+    return decoded;
   }
   return value;
 }
