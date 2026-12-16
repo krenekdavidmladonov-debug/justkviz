@@ -128,6 +128,8 @@ it('moves questions with keyboard and cross-round menu while selecting remains i
   expect(props.onMove).not.toHaveBeenCalled();
   await update(() => question.querySelector('.outline-question')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true })));
   expect(props.onMove).toHaveBeenCalledWith('a', 'r1', undefined);
+  expect(question.querySelector('select')).toBeNull();
+  await click(question.querySelector('summary'));
   const destination = question.querySelector('select')!;
   await update(() => { destination.value = 'r2'; destination.dispatchEvent(new Event('change', { bubbles: true })); });
   expect(props.onMove).toHaveBeenLastCalledWith('a', 'r2', undefined);
