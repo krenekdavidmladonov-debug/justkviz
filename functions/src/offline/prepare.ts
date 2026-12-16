@@ -199,9 +199,6 @@ export const prepareOfflineEvent = onCall(issuanceOptions, async (request): Prom
   return { ok: true, manifest, grant };
 });
 
-export function exportHeader(record: Record<string, unknown>) {
-  return { exportId: offlineId(record.exportId), sessionId: offlineId(record.sessionId), issuedAtMs: Number(record.issuedAtMs), expiresAtMs: Number(record.expiresAtMs) };
-}
 export function exportAssets(record: Record<string, unknown>): OfflineMediaAsset[] {
   const assets = record.assets;
   if (!Array.isArray(assets) || assets.length > limits.assets) throw offlineUnavailable();

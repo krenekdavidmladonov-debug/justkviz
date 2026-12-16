@@ -16,18 +16,6 @@ export function subscribeLiveControl(sessionId: string, onValue: ValueHandler<Li
   }, onError);
 }
 
-export function subscribeLiveControlSlide(
-  quizId: string,
-  slideId: string,
-  onValue: ValueHandler<LiveControlSlide>,
-  onError: ErrorHandler,
-): Unsubscribe {
-  return watchPrivate<EditorSlide[]>('quizSlides', { quizId }, slides => {
-    const slide = slides.find(item => item.id === slideId);
-    onValue(slide ? mapLiveControlSlide(slide.id, { ...slide }) : null);
-  }, onError);
-}
-
 export function subscribeLiveControlSlides(
   quizId: string,
   onValue: (value: readonly LiveControlSlide[]) => void,

@@ -27,6 +27,3 @@ export function closeSessions(tx: Transaction, sessions: Awaited<ReturnType<type
     tx.set(getFirestore().doc('publicSessions/' + session.sessionId), buildPublicSessionState(ended));
   }
 }
-export async function closeEventPresentation(tx: Transaction, eventId: string, actorUid: string): Promise<void> {
-  closeSessions(tx, await eventSessions(tx, eventId), actorUid);
-}

@@ -36,16 +36,6 @@ export interface EventScoringConfiguration {
   readonly started: boolean;
 }
 
-export interface QuizAssignment {
-  readonly quizId: string;
-  readonly quizRevision: number;
-  readonly snapshotId: string;
-  readonly quizTitle: string;
-  readonly roundCount: number;
-  readonly questionCount: number;
-  readonly lockedAt: unknown;
-}
-
 export interface EventMutationResponse {
   readonly eventId: string;
   readonly revision: number;

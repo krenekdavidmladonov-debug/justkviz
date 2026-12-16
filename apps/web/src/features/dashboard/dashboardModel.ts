@@ -23,8 +23,3 @@ export function dashboardDrafts(quizzes: readonly QuizSummary[], limit: number) 
   return quizzes.filter(quiz => quiz.status === 'draft' && quiz.disposition !== 'trash')
     .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime()).slice(0, limit);
 }
-
-export const eventLifecycleLabels: Record<EventRecord['lifecycleStatus'], string> = {
-  draft: 'Koncept', scheduled: 'Naplánováno', ready: 'Připraveno', live: 'Probíhá', finalizing: 'Uzavírání',
-  completed: 'Dokončeno', cancelled: 'Zrušeno', archived: 'Archivováno',
-};

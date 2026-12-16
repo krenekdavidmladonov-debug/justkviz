@@ -1,11 +1,6 @@
 export type PrintArtifactType = 'team-sheets' | 'organizer-sheets' | 'answer-key' | 'score-table';
 export type TeamSheetMode = 'generic' | 'single' | 'all';
 
-export interface PrintTeam {
-  readonly id: string;
-  readonly name: string;
-}
-
 export interface PrintPresentationOptions {
   readonly layout?: 'compact' | 'spacious';
   readonly colorMode?: 'color' | 'grayscale';

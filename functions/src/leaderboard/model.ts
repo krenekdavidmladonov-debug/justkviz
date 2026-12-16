@@ -1,6 +1,5 @@
 import { scoreHash } from '../scoring/core.js';
 import { HttpsError } from 'firebase-functions/v2/https';
-export const RESULTS_PAGE_SIZE = 8;
 export interface ResultRow {
     rank: number;
     teamName: string;
