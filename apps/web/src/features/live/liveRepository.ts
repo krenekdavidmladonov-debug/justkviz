@@ -55,11 +55,16 @@ export function subscribePublicLiveState(
   sessionId: string,
   onValue: ValueHandler<PublicLiveState>,
   onError: ErrorHandler,
+  renewing = false,
 ): Unsubscribe {
   return onSnapshot(
     doc(getFirebaseFirestore(), 'publicSessions', sessionId),
     { includeMetadataChanges: true },
     snapshot => {
+      // Reattaching can emit a local copy before the server replies. It must
+      // neither replace the displayed frame nor extend its confirmation deadline.
+      if (snapshot.metadata.fromCache && renewing) return;
+      renewing = false;
       if (snapshot.metadata.fromCache) return onError(new Error('Refusing cached projector state.'));
       onValue(snapshot.exists() ? mapPublicLiveState(snapshot.id, snapshot.data()) : null);
     },

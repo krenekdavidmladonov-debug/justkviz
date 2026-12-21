@@ -21,10 +21,9 @@ import { LocalProjectorMediaContext } from '../../features/media/LocalProjectorM
 export function ProjectorPage() {
   const { sessionId } = useParams<{ sessionId: string }>();
   const measure = latencyEnabled(useLocation().search);
-  const [state, setState] = useState<PublicLiveState | null>(null);
+  const [view, setView] = useState<PublicLiveState | 'loading' | 'offline' | null>('loading');
+  const state = typeof view === 'string' ? null : view;
   usePublicMediaPrefetch(sessionId, state?.upcomingImages ?? [], state?.status === 'active');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [fullscreenNotice, setFullscreenNotice] = useState<string | null>(null);
   const channelRef = useRef<ProjectorChannel | undefined>(undefined);
   const latencyChannel = useRef<BroadcastChannel | undefined>(undefined);
@@ -49,16 +48,18 @@ export function ProjectorPage() {
   }, [measure, sessionId]);
 
   useEffect(() => {
-    if (!sessionId) { setLoading(false); return; }
+    if (!sessionId) return;
     let generation = 0, lastRevision = -1;
-    setState(null); setLoading(true); setError(null);
+    setView('loading');
     const channel = openProjectorChannel(sessionId);
     channelRef.current = channel;
     // Inbound channel payloads never authorize presentation, including results.
     // The channel remains available for outbound player lifecycle and media observations.
+    let timer: number | undefined;
     const clear = () => {
+      window.clearTimeout(timer);
       accepted.current = null;
-      setState(null); setLoading(false); setError('Projektor není připojen; čeká na aktuální serverový stav.');
+      setView('offline');
     };
     let unsubscribe: (() => void) | undefined;
     const accept = (value: PublicLiveState | null) => {
@@ -66,46 +67,53 @@ export function ProjectorPage() {
       const isNew = value && value.revision > lastRevision;
       if (value) lastRevision = value.revision;
       transport?.reset();
+      window.clearTimeout(timer);
+      if (value && value.status !== 'ended') timer = window.setTimeout(connect, 8_000);
+      if (value && value.revision === accepted.current?.revision) return;
       accepted.current = value;
       if (isNew && latencyChannel.current) emit(value, 'snapshot');
-      setState(value); setError(null); setLoading(false);
+      setView(value);
     };
-    const disconnect = () => {
-      generation++;
+    const detach = () => {
+      window.clearTimeout(timer);
       unsubscribe?.(); unsubscribe = undefined;
-      clear();
+      return ++generation;
     };
+    const disconnect = () => { detach(); clear(); };
     let restarting: Promise<void> | undefined;
     const subscribe = async () => {
-      const current = ++generation;
+      const current = detach();
       const show = (value: PublicLiveState | null) => { if (current === generation) accept(value); };
       const failed = () => { if (current === generation) clear(); };
-      unsubscribe?.(); unsubscribe = undefined;
       try {
         if (restarting) await restarting;
         if (current !== generation || !navigator.onLine) return;
-        // A reconnect needs server confirmation even for an unchanged slide.
-        await readPublicLiveStateFromServer(sessionId).then(show, failed);
+        // A second get on a live target can reuse its last snapshot. Reattach after
+        // quiet periods and allow the server time to confirm an unchanged slide.
+        const renewing = accepted.current !== null;
+        if (renewing) timer = window.setTimeout(restart, 3_000);
+        else await readPublicLiveStateFromServer(sessionId).then(show, failed);
         // Keep listening after a failed read, even without a browser online event.
-        if (current === generation && navigator.onLine) unsubscribe = subscribePublicLiveState(sessionId, show, failed);
+        if (current === generation && navigator.onLine) unsubscribe = subscribePublicLiveState(sessionId, show, failed, renewing);
       } catch { failed(); }
     };
     const connect = () => { void subscribe(); };
-    const transport = observeListenFailure(() => {
+    const restart = () => {
       if (!accepted.current || !navigator.onLine || restarting) return;
       disconnect();
       restarting = restartProjectorNetwork().finally(() => { restarting = undefined; });
       connect();
-    });
+    };
+    const transport = observeListenFailure(restart);
     window.addEventListener('offline', disconnect);
     window.addEventListener('online', connect);
     if (navigator.onLine) connect(); else clear();
     return () => {
-      generation++;
+      detach();
       transport?.stop();
       window.removeEventListener('offline', disconnect);
       window.removeEventListener('online', connect);
-      unsubscribe?.(); channel?.close(); channelRef.current = undefined;
+      channel?.close(); channelRef.current = undefined;
       accepted.current = null;
     };
   }, [sessionId, emit]);
@@ -143,8 +151,8 @@ export function ProjectorPage() {
 
   let content;
   if (!sessionId) content = <ProjectorMessage title="Chybí session ID" text="Otevřete odkaz vytvořený v moderátorském panelu." />;
-  else if (loading || (state !== null && state.sessionId !== sessionId)) content = <ProjectorMessage title="Načítám projektor…" />;
-  else if (error) content = <ProjectorMessage error title="Projektor není připojen" text={error} />;
+  else if (view === 'loading' || (state !== null && state.sessionId !== sessionId)) content = <ProjectorMessage title="Načítám projektor…" />;
+  else if (view === 'offline') content = <ProjectorMessage error title="Projektor není připojen" text="Projektor není připojen; čeká na aktuální serverový stav." />;
   else if (!state) content = <ProjectorMessage title="Session nenalezena" text="Zkontrolujte adresu projektoru." />;
   else content = (
     <LocalProjectorMediaContext.Provider value={state}>

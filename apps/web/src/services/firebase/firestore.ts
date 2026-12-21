@@ -25,19 +25,31 @@ export function getFirebaseFirestore(): Firestore {
 // A broken Listen stream can retry for tens of seconds before the SDK reports offline.
 // Only use observable HTTP failures to invalidate the view, never to confirm a snapshot.
 export function observeListenFailure(invalidate: () => void) {
-  if (!globalThis.PerformanceObserver?.supportedEntryTypes?.includes('resource')
-    || !globalThis.PerformanceResourceTiming || !('responseStatus' in PerformanceResourceTiming.prototype)) return;
+  if (!globalThis.PerformanceResourceTiming || !('responseStatus' in PerformanceResourceTiming.prototype)) return;
   let visibleStatus = false, failures = 0;
-  const observer = new PerformanceObserver(list => {
+  const inspect = (entries: PerformanceEntry[]) => {
     const listen = firestoreOrigin + '/google.firestore.v1.Firestore/Listen/channel?';
-    for (const entry of list.getEntries() as PerformanceResourceTiming[]) {
+    for (const entry of entries as PerformanceResourceTiming[]) {
       if (entry.initiatorType !== 'fetch' || !entry.name.startsWith(listen)) continue;
       if (entry.responseStatus === 200) { visibleStatus = true; failures = 0; }
       else if (visibleStatus && entry.responseStatus === 0 && ++failures === 2) invalidate();
     }
-  });
-  observer.observe({ type: 'resource' });
-  return { stop: () => observer.disconnect(), reset: () => { failures = 0; } };
+  };
+  const reset = () => { failures = 0; };
+  if (globalThis.PerformanceObserver?.supportedEntryTypes?.includes('resource')) {
+    const observer = new PerformanceObserver(list => inspect(list.getEntries()));
+    observer.observe({ type: 'resource' });
+    return { stop: () => observer.disconnect(), reset };
+  }
+  // Resource Timing may still be available without a live observer.
+  if (typeof performance.getEntriesByType !== 'function') return;
+  let since = performance.now();
+  const interval = window.setInterval(() => {
+    const previous = since;
+    since = performance.now();
+    inspect(performance.getEntriesByType('resource').filter(entry => entry.startTime + entry.duration > previous));
+  }, 500);
+  return { stop: () => window.clearInterval(interval), reset };
 }
 
 // Used only by the standalone projector tab. Restarting also cancels the SDK's retry delay.

@@ -66,12 +66,16 @@ test('recovers a projector after the initial Firestore transport fails while the
   }
 });
 
-test('clears a previously revealed slide when an active Firestore stream fails and resumes with fresh state', { tag: '@active-stream' }, async ({ browser, baseURL }, testInfo) => {
+for (const timing of ['observer', 'buffer', 'none'] as const) test(`clears an interrupted stream and resumes with fresh state (timing: ${timing})`, { tag: '@active-stream' }, async ({ browser, baseURL }, testInfo) => {
   const moderatorContext = await localContext(browser);
   const projectorContext = await localContext(browser);
   try {
     const { moderator, projectorUrl } = await startSession(moderatorContext, baseURL);
     const projector = await projectorContext.newPage();
+    if (timing !== 'observer') await projector.addInitScript(noTiming => {
+      Object.defineProperty(window, 'PerformanceObserver', { value: undefined });
+      if (noTiming) Object.defineProperty(performance, 'getEntriesByType', { value: () => [] });
+    }, timing === 'none');
     const safety = await watchProjection(projector, [question, imageQuestion], [questionImage], false);
     const connectivity = await monitorConnectivity(projector);
     const abortActiveListen = await allowListenAbort(projector);
@@ -106,8 +110,7 @@ test('clears a previously revealed slide when an active Firestore stream fails a
     await abortActiveListen();
     await expect.poll(() => failedActiveRequests).toBeGreaterThan(0);
     const disconnected = projector.getByRole('heading', { name: 'Projektor není připojen' });
-    // Chromium exposes both the interrupted stream and the failed retry while still online.
-    await expect(disconnected).toBeVisible({ timeout: 5_000 });
+    await expect(disconnected).toBeVisible({ timeout: timing === 'none' ? 15_000 : 5_000 });
     const clearedMs = Math.round(performance.now() - droppedAt);
     await expect(projector.getByText(answer, { exact: true })).toHaveCount(0);
     await expect(projector.locator(`img[src="${answerImage}"]`)).toHaveCount(0);
@@ -129,7 +132,7 @@ test('clears a previously revealed slide when an active Firestore stream fails a
     await safety.assertSafe();
     await endSession(moderator, projector);
     await safety.assertSafe();
-    const sample = { clearedMs, recoveryMs, failedActiveRequests, onlineOfflineEvents: 0 };
+    const sample = { timing, clearedMs, recoveryMs, failedActiveRequests, onlineOfflineEvents: 0 };
     await testInfo.attach('active-firestore-transport-recovery', { body: JSON.stringify(sample), contentType: 'application/json' });
     console.log(`Active Firestore transport recovery: ${JSON.stringify(sample)}`);
   } finally {

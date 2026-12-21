@@ -13,6 +13,9 @@ vi.mock('../apps/web/src/features/live/liveRepository', () => ({
   readPublicLiveStateFromServer: vi.fn(),
   subscribePublicLiveState: vi.fn(),
 }));
+vi.mock('../apps/web/src/services/firebase/firestore', () => ({
+  observeListenFailure: vi.fn(), restartProjectorNetwork: () => Promise.resolve(),
+}));
 
 const firstSession = 'synthetic-projector-a';
 const secondSession = 'synthetic-projector-b';
@@ -79,5 +82,34 @@ test('switches projector sessions without committing the previous session conten
     await act(async () => { root.unmount(); });
     router.dispose();
     host.remove();
+  }
+});
+
+test('a silent listener must confirm the same frame again or lose it without any network event', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  vi.useFakeTimers();
+  const listen = vi.mocked(subscribePublicLiveState).mockClear().mockReturnValue(vi.fn());
+  vi.mocked(readPublicLiveStateFromServer).mockResolvedValueOnce(firstState).mockReturnValueOnce(new Promise(() => {}));
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const router = createMemoryRouter([{ path: '/:sessionId', element: <ProjectorPage /> }], { initialEntries: ['/' + firstSession] });
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  try {
+    await act(async () => { root.render(<RouterProvider router={router} />); });
+    const frame = host.querySelector('.projector-viewport');
+    expect(frame).not.toBeNull();
+    await advance(8_000);
+    act(() => listen.mock.calls[1]![1](firstState));
+    await advance(8_000);
+    expect(host.querySelector('.projector-viewport')).toBe(frame);
+    expect(host.textContent).toContain(priorAnswer);
+    await advance(3_000);
+    act(() => listen.mock.calls[2]![1](firstState));
+    expect(host.textContent).toContain('Projektor není připojen');
+    expect(host.textContent).not.toContain(priorAnswer);
+  } finally {
+    await act(async () => { root.unmount(); });
+    router.dispose();
+    vi.useRealTimers();
   }
 });
