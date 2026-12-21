@@ -1,6 +1,5 @@
 import { httpsCallable } from 'firebase/functions';
-import { emulatorEndpoint } from '../../services/firebase/emulatorEndpoint';
-import { getFirebaseAppContext } from '../../services/firebase/app';
+import { printArtifactEndpoint } from '../../services/firebase/mediaEndpoint';
 import { getFirebaseServices } from '../../services/firebase/client';
 
 const callableNames = ['createEventLiveSession', 'previewInterimResults', 'readRefereeEvent', 'revealAnswer', 'saveEventScore'] as const;
@@ -15,13 +14,7 @@ function assertPing(value: unknown): void {
   }
 }
 async function pingPrint(): Promise<void> {
-  const { config } = getFirebaseAppContext();
-  const projectId = config.options.projectId;
-  if (!projectId) throw new Error('Chybí Firebase project ID.');
-  const endpoint = config.useEmulators
-    ? `${emulatorEndpoint(projectId, 'FUNCTIONS').origin}/${projectId}/europe-west1/generatePrintArtifact`
-    : `https://europe-west1-${projectId}.cloudfunctions.net/generatePrintArtifact`;
-  const response = await fetch(endpoint, {
+  const response = await fetch(printArtifactEndpoint(), {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ warmup: true }), signal: AbortSignal.timeout(timeoutMs), cache: 'no-store',
   });
