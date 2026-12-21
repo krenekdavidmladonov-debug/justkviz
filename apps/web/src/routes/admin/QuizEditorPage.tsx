@@ -261,7 +261,6 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     if (Object.keys(previous).length === keys.length && keys.every(key => previous[key] === entries[key])) return;
     parkedRef.current = entries; setParkedState(entries);
   }, []);
-  const savePending = useRef(false);
   const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(null);
   const [pendingSelection, setPendingSelection] = useState<string | null>(null);
   const [continueAfterSave, setContinueAfterSave] = useState(false);
@@ -275,7 +274,9 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
   const [pendingFixFocus, setPendingFixFocus] = useState<PendingFixFocus | null>(null);
   const [showAnswer, setShowAnswer] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const [saving, setSavingState] = useState(false);
+  const savePending = useRef(false);
+  const setSaving = useCallback((pending: boolean) => { savePending.current = pending; setSavingState(pending); }, []);
   const [uploading, setUploading] = useState(false);
   const uploadPending = useRef(false);
   const onUploadPending = useCallback((pending: boolean) => { uploadPending.current = pending; setUploading(pending); }, []);
@@ -533,7 +534,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
       }
     }
     if (dirtyQuiz && settings.title.trim() === '') { setError('Název kvízu nesmí být prázdný.'); return null; }
-    savePending.current = true; setSaving(true); setError(null); setSaveFailed(false); setRefreshFailure(null);
+    setSaving(true); setError(null); setSaveFailed(false); setRefreshFailure(null);
     try {
       const operations = {
         updateSlide: updateQuizSlide, createSlide: createQuizSlide,
@@ -597,8 +598,8 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
       return refreshed ?? (result.quiz.slides.length === result.quiz.slideCount ? result.quiz : null);
     } catch (saveError) {
       setSaveFailed(true); setError(safeErrorMessage(saveError)); return null;
-    } finally { savePending.current = false; setSaving(false); }
-  }, [settings, can, dirtyQuiz, dirtyRound, dirtySlide, draft, driveEnabled, driveImports.entries.length, driveImports.queueSavedSlides, leaving, pendingCreate, quiz, editingDisabled, reload, roundTitle, selectedKey, selectedRound, semantic, setParked]);
+    } finally { setSaving(false); }
+  }, [settings, can, dirtyQuiz, dirtyRound, dirtySlide, draft, driveEnabled, driveImports.entries.length, driveImports.queueSavedSlides, leaving, pendingCreate, quiz, editingDisabled, reload, roundTitle, selectedKey, selectedRound, semantic, setParked, setSaving]);
 
   useEffect(() => {
     const keyboardSave = (event: KeyboardEvent) => {
@@ -631,29 +632,21 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
   async function discardAndReload() {
     if (uploadPending.current || savePending.current) return;
     if (!window.confirm('Zahodit všechny zbývající rozepsané změny a načíst aktuální verzi kvízu?')) return;
-    savePending.current = true;
     setSaving(true);
     try {
       if (await reload() === null) setSaveFailed(true);
     } catch (loadError) {
       setSaveFailed(true);
       setError(safeErrorMessage(loadError));
-    } finally {
-      savePending.current = false;
-      setSaving(false);
-    }
+    } finally { setSaving(false); }
   }
 
   async function retrySavedRefresh() {
     if (refreshFailure === null || dirty || leaving || uploadPending.current || savePending.current) return;
-    savePending.current = true;
     setSaving(true);
     try {
       if (await reload(selectedKey) === null) setError(null);
-    } finally {
-      savePending.current = false;
-      setSaving(false);
-    }
+    } finally { setSaving(false); }
   }
 
   function select(key: string) {
@@ -691,21 +684,16 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
 
   async function runStatusChange(change: () => Promise<void>): Promise<void> {
     if (editingDisabled || dirty || uploadPending.current || savePending.current) return;
-    savePending.current = true;
     setSaving(true);
     try {
       await change();
-    } finally {
-      savePending.current = false;
-      setSaving(false);
-    }
+    } finally { setSaving(false); }
   }
 
   async function mutate(action: (current: EditorQuiz) => Promise<{ readonly selectedSlideId?: string }>, preferredKey?: string, saveWorkingCopy = false): Promise<boolean> {
     if (quiz === null || editingDisabled || (dirty && !saveWorkingCopy) || uploadPending.current || savePending.current) return false;
     const current = dirty ? await saveAll() : quiz;
     if (current === null) return false;
-    savePending.current = true;
     setSaving(true);
     setError(null);
     try {
@@ -718,10 +706,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
       setError(safeErrorMessage(mutationError));
       requestAnimationFrame(() => errorRef.current?.focus());
       return false;
-    } finally {
-      savePending.current = false;
-      setSaving(false);
-    }
+    } finally { setSaving(false); }
   }
 
   function gapPosition(current: EditorQuiz, beforeId: string | null) {
@@ -786,7 +771,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
 
   async function moveRoundInOutline(id: string, beforeId?: string): Promise<boolean> {
     if (quiz === null || editingDisabled || dirty || uploadPending.current || savePending.current) return false;
-    savePending.current = true; setSaving(true); setError(null);
+    setSaving(true); setError(null);
     try {
       await moveOutlineRound(quiz, id, beforeId);
       return await reload(`round:${id}`) !== null;
@@ -794,12 +779,12 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
       const refreshed = await reload(`round:${id}`);
       setError('Přesun kola nebyl dokončen. ' + (refreshed === null ? 'Aktuální pořadí se nepodařilo načíst. Před dalším přesouváním obnovte stránku. ' : 'Zobrazené pořadí odpovídá uloženým změnám. ') + safeErrorMessage(moveError));
       return false;
-    } finally { savePending.current = false; setSaving(false); }
+    } finally { setSaving(false); }
   }
 
   async function moveInOutline(id: string, roundId: string | undefined, beforeId?: string): Promise<boolean> {
     if (quiz === null || editingDisabled || dirty || uploadPending.current || savePending.current) return false;
-    savePending.current = true; setSaving(true); setError(null);
+    setSaving(true); setError(null);
     try {
       await moveOutlineQuestion(quiz, id, roundId, beforeId);
       return await reload(`slide:${id}`) !== null;
@@ -808,13 +793,12 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
       await reload(`slide:${id}`);
       setError('Přesun nebyl dokončen. Některé kroky už mohou být uložené. ' + safeErrorMessage(moveError));
       return false;
-    } finally { savePending.current = false; setSaving(false); }
+    } finally { setSaving(false); }
   }
 
   async function moveAnnouncementInOutline(id: string, beforeId: string | null): Promise<boolean> {
     if (quiz === null || editingDisabled || dirty || uploadPending.current || savePending.current) return false;
     const key = `slide:${id}`;
-    savePending.current = true;
     setSaving(true);
     setError(null);
     setSaveFailed(false);
@@ -836,10 +820,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
         setError('Přesun se nepotvrdil. Zobrazené pořadí je aktuální. ' + safeErrorMessage(moveError));
       }
       return false;
-    } finally {
-      savePending.current = false;
-      setSaving(false);
-    }
+    } finally { setSaving(false); }
   }
 
   if (leaving) return <QuizLoading label="Načítám další stránku…" />;

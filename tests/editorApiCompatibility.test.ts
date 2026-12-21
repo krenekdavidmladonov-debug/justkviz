@@ -58,9 +58,9 @@ it.each(['create', 'update'] as const)('preserves absent, explicitly empty and a
   expect(absent.slide).not.toHaveProperty('answerDesign');
 
   const empty = Object.freeze({});
-  await save(operation, draft({ design: empty, answerDesign: empty }));
+  await save(operation, draft({ design: empty, answerDesign: empty, hidden: false, automaticAgenda: false, answerExplanation: '' }));
   const explicit = transport.invoke.mock.calls[1]![0] as { slide: Record<string, unknown> };
-  expect(explicit.slide).toMatchObject({ design: {}, answerDesign: {} });
+  expect(explicit.slide).toMatchObject({ design: {}, answerDesign: {}, hidden: false, automaticAgenda: false, answerExplanation: '', answerYoutubeClip: null });
   expect(Object.keys(explicit.slide.design as object)).toEqual([]);
   expect(Object.keys(explicit.slide.answerDesign as object)).toEqual([]);
 
