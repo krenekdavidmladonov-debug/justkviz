@@ -54,8 +54,7 @@ export function ProjectorPage() {
     const channel = openProjectorChannel(sessionId);
     channelRef.current = channel;
     // Only Firestore can authorize a frame. The channel is outbound only.
-    let timer: number | undefined, requestedAt: number | undefined;
-    let slow = false;
+    let timer: number | undefined;
     const clear = () => {
       window.clearTimeout(timer);
       accepted.current = null;
@@ -68,10 +67,8 @@ export function ProjectorPage() {
       if (value) lastRevision = value.revision;
       transport?.reset();
       window.clearTimeout(timer);
-      // Measure just the first confirmation, never the gap between slide changes.
-      if (requestedAt !== undefined) slow = performance.now() - requestedAt >= 750;
-      requestedAt = undefined;
-      if (value && value.status !== 'ended') timer = window.setTimeout(connect, slow ? 8_000 : 8_750);
+      // Check new frames sooner. An unchanged frame can keep the quieter cadence.
+      if (value && value.status !== 'ended') timer = window.setTimeout(connect, isNew ? 7_500 : 8_750);
       if (value && value.revision === accepted.current?.revision) return;
       accepted.current = value;
       if (isNew && latencyChannel.current) emit(value, 'snapshot');
@@ -89,11 +86,10 @@ export function ProjectorPage() {
       const show = (value: PublicLiveState | null) => { if (current === generation) accept(value); };
       const failed = () => { if (current === generation) clear(); };
       const renewing = accepted.current !== null;
-      if (renewing) timer = window.setTimeout(restart, slow ? 3_000 : 1_750);
+      if (renewing) timer = window.setTimeout(restart, 3_000);
       const ready = renewing ? waitForMediaReads(sessionId) : Promise.resolve(restarting);
       void ready.then(() => {
         if (current !== generation || !navigator.onLine) return;
-        requestedAt = performance.now();
         unsubscribe = subscribePublicLiveState(sessionId, show, failed, renewing);
       }).catch(failed);
     };

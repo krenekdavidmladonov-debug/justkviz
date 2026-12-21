@@ -78,10 +78,7 @@ test('switches projector sessions without committing the previous session conten
   }
 });
 
-test.each([
-  [0, 8_750, 10_500, false], [749, 8_750, 10_500, true],
-  [750, 8_000, 11_000, false], [2_800, 8_000, 11_000, true],
-] as const)('at %i ms latency renew after %i ms and clear after %i ms (media read stalled: %s)', async (latency, idle, limit, stalled) => {
+test.each([false, true])('a 2.8 s spike keeps the frame but a stalled renewal clears it (media read stalled: %s)', async stalled => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.useFakeTimers();
   const listen = vi.mocked(subscribePublicLiveState).mockClear().mockReturnValue(vi.fn());
@@ -91,22 +88,25 @@ test.each([
   const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
   try {
     await act(async () => { root.render(<RouterProvider router={router} />); });
-    await advance(latency);
     act(() => listen.mock.calls[0]![1](firstState));
     const frame = host.querySelector('.projector-viewport');
     expect(frame).not.toBeNull();
-    await advance(idle - 1);
-    expect(listen).toHaveBeenCalledOnce();
-    await advance(1 + latency);
-    act(() => listen.mock.calls[1]![1](firstState));
+    for (const [index, idle] of [7_500, 8_750].entries()) {
+      await advance(idle - 1);
+      expect(listen).toHaveBeenCalledTimes(index + 1);
+      await advance(1 + 2_800);
+      expect(host.querySelector('.projector-viewport')).toBe(frame);
+      act(() => listen.mock.calls[index + 1]![1](firstState));
+    }
+    act(() => listen.mock.calls[2]![1]({ ...firstState, revision: firstState.revision + 1 }));
     if (stalled) vi.mocked(waitForMediaReads).mockReturnValueOnce(new Promise(() => {}));
-    await advance(limit - 1);
-    expect(listen).toHaveBeenCalledTimes(stalled ? 2 : 3);
+    await advance(10_499);
+    expect(listen).toHaveBeenCalledTimes(stalled ? 3 : 4);
     const late = listen.mock.calls.at(-1)![1];
     expect(host.querySelector('.projector-viewport')).toBe(frame);
     expect(host.textContent).toContain(priorAnswer);
     await advance(1);
-    act(() => late(firstState));
+    act(() => late({ ...firstState, revision: 99 }));
     expect(host.textContent).toContain('Projektor není připojen');
     expect(host.textContent).not.toContain(priorAnswer);
   } finally {
