@@ -106,7 +106,8 @@ test('clears a previously revealed slide when an active Firestore stream fails a
     await abortActiveListen();
     await expect.poll(() => failedActiveRequests).toBeGreaterThan(0);
     const disconnected = projector.getByRole('heading', { name: 'Projektor není připojen' });
-    await expect(disconnected).toBeVisible({ timeout: 45_000 });
+    // Chromium exposes both the interrupted stream and the failed retry while still online.
+    await expect(disconnected).toBeVisible({ timeout: 5_000 });
     const clearedMs = Math.round(performance.now() - droppedAt);
     await expect(projector.getByText(answer, { exact: true })).toHaveCount(0);
     await expect(projector.locator(`img[src="${answerImage}"]`)).toHaveCount(0);

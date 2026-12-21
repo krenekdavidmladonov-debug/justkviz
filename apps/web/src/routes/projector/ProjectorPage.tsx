@@ -9,6 +9,7 @@ import {
   openProjectorChannel,
   type ProjectorChannel,
 } from '../../features/live/projectorChannel';
+import { observeListenFailure, restartProjectorNetwork } from '../../services/firebase/firestore';
 import { readPublicLiveStateFromServer, subscribePublicLiveState } from '../../features/live/liveRepository';
 import { latencyEnabled, latencyNow, openLatencyChannel } from '../../features/live/liveLatency';
 import { projectorFullscreenFailureMessage, requestProjectorFullscreen } from '../../features/live/projectorWindow';
@@ -49,23 +50,22 @@ export function ProjectorPage() {
 
   useEffect(() => {
     if (!sessionId) { setLoading(false); return; }
-    let active = true, lastRevision = -1;
+    let generation = 0, lastRevision = -1;
     setState(null); setLoading(true); setError(null);
     const channel = openProjectorChannel(sessionId);
     channelRef.current = channel;
     // Inbound channel payloads never authorize presentation, including results.
     // The channel remains available for outbound player lifecycle and media observations.
     const clear = () => {
-      if (!active) return;
       accepted.current = null;
       setState(null); setLoading(false); setError('Projektor není připojen; čeká na aktuální serverový stav.');
     };
-    let generation = 0;
     let unsubscribe: (() => void) | undefined;
     const accept = (value: PublicLiveState | null) => {
-      if (!active || !navigator.onLine || (value && (value.sessionId !== sessionId || value.revision < lastRevision))) return;
+      if (!navigator.onLine || (value && (value.sessionId !== sessionId || value.revision < lastRevision))) return;
       const isNew = value && value.revision > lastRevision;
       if (value) lastRevision = value.revision;
+      transport?.reset();
       accepted.current = value;
       if (isNew && latencyChannel.current) emit(value, 'snapshot');
       setState(value); setError(null); setLoading(false);
@@ -75,27 +75,34 @@ export function ProjectorPage() {
       unsubscribe?.(); unsubscribe = undefined;
       clear();
     };
-    const connect = () => {
+    let restarting: Promise<void> | undefined;
+    const subscribe = async () => {
       const current = ++generation;
+      const show = (value: PublicLiveState | null) => { if (current === generation) accept(value); };
+      const failed = () => { if (current === generation) clear(); };
       unsubscribe?.(); unsubscribe = undefined;
-      // Require a fresh server response on reconnect even when the document did not change.
-      void readPublicLiveStateFromServer(sessionId).then(value => {
-        if (current === generation) accept(value);
-      }, () => {
-        if (current === generation) clear();
-      }).then(() => {
-        if (!active || current !== generation || !navigator.onLine) return;
-        // Keep listening after a failed read so Firestore can recover without a browser online event.
-        unsubscribe = subscribePublicLiveState(sessionId, next => {
-          if (active && current === generation) accept(next);
-        }, () => { if (current === generation) clear(); });
-      }).catch(() => { if (current === generation) clear(); });
+      try {
+        if (restarting) await restarting;
+        if (current !== generation || !navigator.onLine) return;
+        // A reconnect needs server confirmation even for an unchanged slide.
+        await readPublicLiveStateFromServer(sessionId).then(show, failed);
+        // Keep listening after a failed read, even without a browser online event.
+        if (current === generation && navigator.onLine) unsubscribe = subscribePublicLiveState(sessionId, show, failed);
+      } catch { failed(); }
     };
+    const connect = () => { void subscribe(); };
+    const transport = observeListenFailure(() => {
+      if (!accepted.current || !navigator.onLine || restarting) return;
+      disconnect();
+      restarting = restartProjectorNetwork().finally(() => { restarting = undefined; });
+      connect();
+    });
     window.addEventListener('offline', disconnect);
     window.addEventListener('online', connect);
     if (navigator.onLine) connect(); else clear();
     return () => {
-      active = false; generation++;
+      generation++;
+      transport?.stop();
       window.removeEventListener('offline', disconnect);
       window.removeEventListener('online', connect);
       unsubscribe?.(); channel?.close(); channelRef.current = undefined;
