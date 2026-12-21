@@ -118,7 +118,9 @@ try {
  await denied(save(c2,score({scoringEpoch:beforeReset.scoringEpoch,expectedRevision:0})),'aborted');pass();
  await staff.call('cancelEvent',{eventId:a.eventId,expectedRevision:(await a.ref.get()).data().revision});await terminal(anon.call('readRefereeEvent',c2),'event-closed');await terminal(anon.call('readRefereeEvent',{...c2,key:'x'.repeat(43)}),'not-found');await staff.call('archiveEvent',{eventId:a.eventId,expectedRevision:(await a.ref.get()).data().revision});await terminal(save(c2,score({reason:'archived'})),'event-closed');pass();
  const counters = await db.collection('refereeRateLimits').get();assert(counters.size > 0);
- for(const counter of counters.docs)await counter.ref.update({count:180,until:Date.now()+60000});
+ for(const counter of counters.docs)await counter.ref.update({count:178,until:Date.now()+60000});
+ const concurrent=await Promise.allSettled(Array.from({length:3},()=>anon.call('readRefereeEvent',c2)));
+ assert.deepEqual(concurrent.map(r=>r.reason?.code).sort(),['functions/permission-denied','functions/permission-denied','functions/resource-exhausted']);
  await denied(anon.call('readRefereeEvent',c2),'resource-exhausted');
  for(const counter of counters.docs)await counter.ref.set(counter.data());pass();
  console.log(`Referee emulator contract: ${checks} scenario groups PASS; no access keys logged.`);
