@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import React, { act, lazy, Suspense, type ComponentType } from 'react';
+import React, { act, type ComponentType } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest';
@@ -88,11 +88,10 @@ it('catches component render errors with the same generic recovery screen', asyn
   expect(reload).not.toHaveBeenCalled();
 });
 
-it.each(['error loading dynamically imported module', 'Importing a module script failed'])('catches React.lazy projector failures: %s', async message => {
-  const Projector = lazy(() => Promise.reject(new TypeError(message)));
+it.each(['error loading dynamically imported module', 'Importing a module script failed'])('catches projector route import failures: %s', async message => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   router = createMemoryRouter([
-    { path: '/projector/:sessionId', element: <Suspense fallback={<p>Načítám…</p>}><Projector /></Suspense>, errorElement: <RouteErrorPage /> },
+    { path: '/projector/:sessionId?', lazy: () => Promise.reject(new TypeError(message)), errorElement: <RouteErrorPage /> },
     { path: '/', element: <h1>Akce</h1> },
   ], { initialEntries: ['/projector/session?token=private-token#private-hash'] });
   await act(async () => root.render(<RouterProvider router={router} />));
