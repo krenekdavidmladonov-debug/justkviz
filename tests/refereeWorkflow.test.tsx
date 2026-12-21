@@ -128,14 +128,17 @@ describe('round-first referee workflow', () => {
     await act(async () => finish({ scores: [{ teamId: 'b', revision: 3, halfPoints: 2 }] }));
     expect(host.querySelector('select')!.disabled).toBe(false); await select('r2'); expect(host.querySelector('select')!.value).toBe('r2');
   });
-  it('preserves and replays exactly the same round intent after a lost response', async () => {
-    await render(); await input('Beta', '0'); vi.mocked(writeRefereeRound).mockRejectedValueOnce({ code: 'functions/unavailable' });
+  it.each([3, 4])('replays a lost response without reverting a newer score (known revision %i)', async revision => {
+    await render({ ...fixture(), sync: 'full', cursor: 'first' }); await input('Beta', '0'); vi.mocked(writeRefereeRound).mockRejectedValueOnce({ code: 'functions/unavailable' });
     await click('Uložit body celého kola'); const first = vi.mocked(writeRefereeRound).mock.calls[0]![1];
     expect(points('Beta').value).toBe('0'); expect(points('Beta').disabled).toBe(false); expect(host.textContent).not.toContain('Potvrzeno serverem.');
-    const data = fixture(); data.scores = data.scores.filter(score => score.teamId !== 'b'); data.scores.push({ teamId: 'b', roundId: 'r1', revision: 3, halfPoints: 0 });
-    vi.mocked(readReferee).mockResolvedValue(data); await poll();
+    vi.mocked(readReferee).mockResolvedValueOnce({ sync: 'delta', cursor: 'latest', scores: [{ teamId: 'b', roundId: 'r1', revision, halfPoints: revision === 4 ? 9 : 0 }] })
+      .mockResolvedValue({ sync: 'unchanged', cursor: 'latest', scores: [] });
+    await poll();
     vi.mocked(writeRefereeRound).mockResolvedValue({ scores: [{ teamId: 'b', revision: 3, halfPoints: 0 }] });
     await click('Uložit body celého kola'); expect(vi.mocked(writeRefereeRound).mock.calls[1]![1]).toEqual(first); expect(host.textContent).toContain('Potvrzeno serverem.');
+    await poll(); expect(vi.mocked(readReferee).mock.calls.at(-1)?.[1]).toBe('latest');
+    expect(points('Beta').value).toBe(revision === 4 ? '4,5' : '0');
   });
   it('disables verified work offline and stops polling after capability revocation', async () => {
     await render(); await act(async () => window.dispatchEvent(new Event('offline'))); expect(points('Alfa').disabled).toBe(true);

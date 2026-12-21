@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useBlocker, useParams } from 'react-router-dom';
 import { Brand } from '../../ui/Brand';
 import { RoundScoreForm } from '../../features/scoring/RoundScoreForm';
 import { consumeRefereeAccess, forgetReferee, rememberReferee, refereeAccessMessages, refereeAccessReason } from '../../features/referee/sharing';
 import { readReferee, writeRefereeRound, historyReferee, type RefereeEvent } from '../../features/referee/api';
-import { applyRefereeRead } from '../../features/referee/sync';
+import { applyRefereeRead, mergeRefereeScores } from '../../features/referee/sync';
 import '../../features/scoring/scoring.css';
 import '../../features/referee/referee-page.css';
+
+const RefereeScoreForm = memo(RoundScoreForm);
 
 export function RefereePage() {
   const { eventId = '' } = useParams();
@@ -22,8 +24,8 @@ function RefereeEventPage({ eventId }: { readonly eventId: string }) {
   const refresh = useRef<(immediate?: boolean) => void>(() => {});
   const [data, setData] = useState<RefereeEvent | null>(null);
   const [roundId, setRoundId] = useState('');
-  const [blocked, setBlocked] = useState(!credential);
   const [blockedReason, setBlockedReason] = useState<keyof typeof refereeAccessMessages | 'ended' | null>(initialReason);
+  const blocked = !credential || !!blockedReason;
   const [error, setError] = useState('');
   const [connected, setConnected] = useState(() => navigator.onLine);
   const [verifiedAt, setVerifiedAt] = useState<Date | null>(null);
@@ -35,14 +37,13 @@ function RefereeEventPage({ eventId }: { readonly eventId: string }) {
     return () => { mounted.current = false; };
   }, []);
   const blocker = useBlocker(hasDirty || pending);
-  const onDirty = useCallback((value: boolean) => { if (mounted.current) setDirty(value); }, []);
   const onPending = useCallback((value: boolean) => { if (mounted.current) { pendingWrite.current = value; setPending(value); if (!value) refresh.current(); } }, []);
   const failure = useCallback((issue: unknown) => {
     // A late failure must not erase a newly acquired credential after A → B → A.
     if (!mounted.current) return;
     const reason = refereeAccessReason(issue);
     if (reason) {
-      forgetReferee(eventId, credential ?? undefined); setVerifiedAt(null); setBlocked(true); setBlockedReason(reason); setError('');
+      forgetReferee(eventId, credential ?? undefined); setVerifiedAt(null); setBlockedReason(reason); setError('');
     } else {
       const error = issue as { code?: string; message?: string } | null;
       setError((error?.code === 'functions/failed-precondition' || error?.code === 'functions/invalid-argument') && typeof error.message === 'string' ? error.message : 'Spojení se serverem se nepodařilo ověřit, zkouším znovu…');
@@ -65,9 +66,10 @@ function RefereeEventPage({ eventId }: { readonly eventId: string }) {
       immediate = false; busy = true;
       const version = writeVersion.current;
       const attempt = ++generation;
+      const current = () => active && attempt === generation && version === writeVersion.current && !pendingWrite.current;
       try {
         const response = cursor.current === undefined ? await readReferee(credential) : await readReferee(credential, cursor.current);
-        if (!active || attempt !== generation || version !== writeVersion.current || pendingWrite.current) return;
+        if (!current()) return;
         const previous = previousView.current;
         const next = applyRefereeRead(previous, response);
         rememberReferee(credential, next.expiresAt);
@@ -79,7 +81,7 @@ function RefereeEventPage({ eventId }: { readonly eventId: string }) {
         previousView.current = next; setData(next); setRoundId(old => old || next.rounds[0]?.id || '');
         setVerifiedAt(new Date()); setError('');
       } catch (issue) {
-        if (active && attempt === generation && version === writeVersion.current && !pendingWrite.current) {
+        if (current()) {
           if (refereeAccessReason(issue)) immediate = false;
           failure(issue);
         }
@@ -91,10 +93,7 @@ function RefereeEventPage({ eventId }: { readonly eventId: string }) {
         }
       }
     };
-    refresh.current = (requested = false) => {
-      if (requested) immediate = true;
-      if (immediate) void poll(true);
-    };
+    refresh.current = requested => { if (requested || immediate) void poll(true); };
     const visibility = () => {
       clearInterval(timer); timer = undefined;
       if (!visible()) { generation++; busy = false; return; }
@@ -115,10 +114,9 @@ function RefereeEventPage({ eventId }: { readonly eventId: string }) {
     return () => window.removeEventListener('beforeunload', guard);
   }, [hasDirty, pending]);
   useEffect(() => {
-    if (blocker.state === 'blocked') {
-      if (!pendingWrite.current && window.confirm('Máte neuložené body. Odejít a zahodit změny?')) blocker.proceed();
-      else blocker.reset();
-    }
+    if (blocker.state !== 'blocked') return;
+    if (!pendingWrite.current && window.confirm('Máte neuložené body. Odejít a zahodit změny?')) blocker.proceed();
+    else blocker.reset();
   }, [blocker]);
   const transport = useMemo(() => ({
     save: async (request: Parameters<typeof writeRefereeRound>[1]) => {
@@ -129,7 +127,8 @@ function RefereeEventPage({ eventId }: { readonly eventId: string }) {
         // Apply the acknowledged transaction immediately; ignore an older in-flight read.
         const previous = previousView.current;
         if (previous) {
-          const next = { ...previous, scores: [...previous.scores.filter(score => score.roundId !== request.roundId || !confirmed.scores.some(next => next.teamId === score.teamId)), ...confirmed.scores.map(score => ({ ...score, roundId: request.roundId }))] };
+          const changes = confirmed.scores.map(score => ({ ...score, roundId: request.roundId }));
+          const next = mergeRefereeScores(previous, changes);
           previousView.current = next; setData(next);
         }
         refresh.current(true);
@@ -145,30 +144,30 @@ function RefereeEventPage({ eventId }: { readonly eventId: string }) {
     },
   }), [credential, failure]);
   const round = data?.rounds.find(item => item.id === roundId);
-  const verified = connected && !!verifiedAt && !blocked && !error;
+  const scores = useMemo(() => Object.fromEntries((data?.scores ?? []).filter(score => score.roundId === roundId).map(score => [score.teamId, score])), [data?.scores, roundId]);
   const editable = connected && !!verifiedAt && !blocked;
   return <main className="event-detail-page referee-page">
     <header className="referee-page-header"><Brand /><h1>Bodování</h1><p>{data?.title}</p></header>
-    {(blocked || !credential) && <p role="alert">{blockedReason === 'ended' ? 'Přístup v tomto panelu byl ukončen. Pro pokračování znovu otevřete odkaz nebo QR od organizátora.' : refereeAccessMessages[blockedReason ?? 'not-found']}</p>}
+    {blocked && <p role="alert">{blockedReason === 'ended' ? 'Přístup v tomto panelu byl ukončen. Pro pokračování znovu otevřete odkaz nebo QR od organizátora.' : refereeAccessMessages[blockedReason ?? 'not-found']}</p>}
     {error && !blocked && <p role="alert">{error}</p>}
     {!connected && !blocked && <p role="alert">Jste offline. Pro pokračování a ověření uložených bodů obnovte připojení.</p>}
-    {!data && !blocked && credential && !error && <p>Ověřuji přístup…</p>}
+    {!data && !blocked && !error && <p>Ověřuji přístup…</p>}
     {data && <section className="referee-workspace">
       <label className="form-field"><span>Kolo</span><select aria-label="Kolo" value={roundId} disabled={!editable || pending} onChange={event => {
         if (pendingWrite.current || (hasDirty && !window.confirm('Změnit kolo a zahodit neuložené body?'))) return;
         setDirty(false); setRoundId(event.target.value);
       }}>{data.rounds.map((round, index) => <option key={round.id} value={round.id}>{index + 1}. {round.title}</option>)}</select></label>
       {data.teams.length === 0 && <p role="status">Na soupisce zatím nejsou žádné týmy.</p>}
-      {roundId && (data.teams.length > 0 || hasDirty || pending) && <RoundScoreForm preserveRemovedDrafts key={JSON.stringify([data.snapshotId, roundId])} eventId={eventId} snapshotId={data.snapshotId} scoringEpoch={data.scoringEpoch} roundId={roundId}
+      {roundId && (data.teams.length > 0 || hasDirty || pending) && <RefereeScoreForm preserveRemovedDrafts key={JSON.stringify([data.snapshotId, roundId])} eventId={eventId} snapshotId={data.snapshotId} scoringEpoch={data.scoringEpoch} roundId={roundId}
         roundTitle={round?.title ?? 'Kolo'} questionCount={round?.questionCount} teams={data.teams}
-        scores={Object.fromEntries(data.scores.filter(score => score.roundId === roundId).map(score => [score.teamId, score]))} disabled={!editable} onDirty={onDirty} onPending={onPending} transport={transport} />}
+        scores={scores} disabled={!editable} onDirty={setDirty} onPending={onPending} transport={transport} />}
       {data.rounds.length === 0 && <p>Připravený kvíz zatím nemá žádná kola.</p>}
-      {!verified ? <p role="status">Uložené body nyní nelze ověřit.</p> : <p className="event-muted">Ověřeno v {verifiedAt.toLocaleTimeString('cs-CZ')} · obnova každých 5 sekund</p>}
+      {!editable || error ? <p role="status">Uložené body nyní nelze ověřit.</p> : <p className="event-muted">Ověřeno v {verifiedAt.toLocaleTimeString('cs-CZ')} · obnova každých 5 sekund</p>}
       <details className="referee-help"><summary>Jak zapisovat body</summary>
         <p>Vyberte kolo, zapište body všem týmům a jednou uložte celé kolo. Body z předchozích kol nepřičítejte. Půlbody pište jako 2,5 nebo 2.5. Nula je zadaný výsledek; prázdné pole znamená nezadáno.</p>
         <p>Správné odpovědi pro opravu archů vám předá organizátor samostatně. Průběžné výsledky zveřejňuje moderátor.</p>
       </details>
     </section>}
-    <button type="button" className="secondary-button referee-end-access" disabled={pending} onClick={() => { if (pendingWrite.current || (hasDirty && !window.confirm('Ukončit přístup a zahodit rozepsané změny?'))) return; forgetReferee(eventId, credential ?? undefined); setBlocked(true); setBlockedReason('ended'); setData(null); }}>Ukončit přístup v tomto panelu</button>
+    <button type="button" className="secondary-button referee-end-access" disabled={pending} onClick={() => { if (pendingWrite.current || (hasDirty && !window.confirm('Ukončit přístup a zahodit rozepsané změny?'))) return; forgetReferee(eventId, credential ?? undefined); setBlockedReason('ended'); setData(null); }}>Ukončit přístup v tomto panelu</button>
   </main>;
 }
