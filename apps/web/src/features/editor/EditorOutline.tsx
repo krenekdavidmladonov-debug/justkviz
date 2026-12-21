@@ -3,7 +3,7 @@ import { canHideInfoSlide, questionRoundAtGap } from '@filmovy-kviz/quiz-domain'
 import type { SemanticQuizModel, SemanticRound } from './semanticModel';
 import { questionSummary, questionTypeLabels, semanticQuestionType } from './semanticModel';
 import type { CreatableQuestionType, EditorSlide } from './types';
-import { validateQuestion } from './validation';
+import { questionIssues } from './validation';
 import './editorOutline.css';
 import { EditorDeleteButton } from './EditorDeleteButton';
 
@@ -24,13 +24,6 @@ const moveMessages = {
 
 function isAnnouncement(slide: EditorSlide | undefined): slide is EditorSlide {
   return slide !== undefined && !slide.isQuestion && !slide.roundId && (slide.kind === 'info' || slide.kind === 'title');
-}
-// Immutable slides retain their validation across draft keystrokes and drag feedback.
-const issueCache = new WeakMap<EditorSlide, ReturnType<typeof validateQuestion>>();
-function questionIssues(slide: EditorSlide) {
-  let issues = issueCache.get(slide);
-  if (!issues) { issues = validateQuestion(slide); issueCache.set(slide, issues); }
-  return issues;
 }
 
 function OutlineMenu({ title, item, children }: { title: string; item: string | number; children: () => ReactNode }) {

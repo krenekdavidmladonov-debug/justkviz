@@ -12,7 +12,7 @@ import type { SemanticQuizModel, SemanticRound, SemanticSystemSection } from './
 import { questionTypeLabels, semanticQuestionType } from './semanticModel';
 import { clipDuration, formatHumanTime, parseHumanTime } from './time';
 import type { EditorQuiz, EditorSlide, EditorValidationIssue } from './types';
-import { correctOptionIndex, validateQuestion } from './validation';
+import { correctOptionIndex, questionIssues } from './validation';
 
 /** Closed design controls do not need to render on each keystroke. */
 export function EditorDisclosure({ title, children, busy = false, field }: { readonly title: string; readonly children: () => ReactNode; readonly busy?: boolean; readonly field?: string }) {
@@ -29,7 +29,7 @@ function FieldIssues({ field, issues, visible }: { readonly field: string; reado
 }
 
 export function ReadinessSummary({ slide }: { readonly slide: EditorSlide }) {
-  const issues = validateQuestion(slide);
+  const issues = questionIssues(slide);
   const type = semanticQuestionType(slide);
   const rows = [
     { label: 'Otázka', ok: !issues.some((issue) => issue.field === 'prompt' && issue.severity === 'error') },
@@ -374,7 +374,7 @@ export function QuestionForm({
   readonly onNext?: () => void;
 }) {
   const type = semanticQuestionType(slide);
-  const issues = validateQuestion(slide).filter(issue => answersReadable || issue.field !== 'correctAnswer');
+  const issues = questionIssues(slide).filter(issue => answersReadable || issue.field !== 'correctAnswer');
   const props: QuestionFormFieldProps = {
     slide, disabled, issues, onChange, touch: onTouch, answersReadable, answersEditable,
     showIssues: (field) => showAllIssues || touched.has(field),

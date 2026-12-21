@@ -176,10 +176,12 @@ it('keeps a dirty question and its blocker when a same-quiz deep link is cancell
   expect(updateQuizSlide).not.toHaveBeenCalled();
 });
 
-it('visiting a missing system screen does not add its pristine local draft to automatic readiness', async () => {
+it('visiting a missing system screen does not add its pristine local draft to readiness', async () => {
   await render('?section=agenda');
   expect(host.textContent).toContain('Harmonogram');
   expect(host.querySelector('.readiness-chip')?.textContent).toBe('Zkontrolovat kvíz');
+  expect(runQuizPreflight).not.toHaveBeenCalled();
+  await act(async () => host.querySelector<HTMLButtonElement>('.readiness-chip')!.click());
   expect(vi.mocked(runQuizPreflight).mock.lastCall?.[0].slides.map(slide => slide.id)).toEqual(['q1', 'q2']);
   expect(vi.mocked(runQuizPreflight).mock.lastCall?.[1]).toEqual({ source: 'SAVED_QUIZ', hasUnsavedChanges: false });
 });
@@ -268,6 +270,7 @@ it('clean question navigation keeps checked readiness and performs no new reads 
   const slides = Array.from({ length: 180 }, (_, index) => question(`q${index + 1}`, index + 1));
   vi.mocked(getEditorQuiz).mockResolvedValue({ ...quiz, slides, slideCount: 180, questionCount: 180 });
   await render();
+  await act(async () => host.querySelector<HTMLButtonElement>('.readiness-chip')!.click());
   const calls = vi.mocked(runQuizPreflight).mock.calls.length;
   const selections = [17, 65, 129, 179, 0];
   for (const index of selections) {
@@ -285,6 +288,7 @@ it('keeps the saved library status distinct from editorial findings and allows p
   vi.mocked(getEditorQuiz).mockResolvedValue({ ...quiz, status: 'ready', slides: [{ ...question('q1', 1), correctAnswer: '' }] });
   await render();
   expect(host.querySelector('.quiz-status')?.textContent).toBe('Připravený');
+  await act(async () => host.querySelector<HTMLButtonElement>('.readiness-chip')!.click());
   const checked = vi.mocked(runQuizPreflight).mock.results.at(-1)?.value as ReturnType<typeof runQuizPreflight> | undefined;
   expect(checked?.blockerCount).toBeGreaterThan(0);
   expect(host.querySelector<HTMLButtonElement>('.practice-button')?.disabled).toBe(false);
@@ -460,8 +464,8 @@ it('debounces edits, hides stale results and checks only the newest complete wor
   vi.mocked(getEditorQuiz).mockResolvedValue({ ...quiz, slideCount: 3,
     slides: [intro, ...quiz.slides.map(slide => ({ ...slide, position: slide.position + 1 }))] });
   await render();
-  const calls = vi.mocked(runQuizPreflight).mock.calls.length;
   await act(async () => host.querySelector<HTMLButtonElement>('.readiness-chip')!.click());
+  const calls = vi.mocked(runQuizPreflight).mock.calls.length;
   expect(host.querySelector('[data-preflight-status]')?.getAttribute('data-preflight-status')).toBe('READY');
   await setText('prompt', '');
   expect(host.querySelector('.readiness-chip')?.textContent).toBe('Zkontrolovat kvíz');
@@ -483,6 +487,17 @@ it('debounces edits, hides stale results and checks only the newest complete wor
   expect(host.textContent).not.toContain('Chybí zadání otázky');
   const practice = [...host.querySelectorAll('button')].find(button => button.textContent === 'Zkouška');
   expect(practice?.disabled).toBe(true);
+
+  await act(async () => host.querySelector<HTMLButtonElement>('.readiness-chip')!.click());
+  await setText('prompt', 'Změna při zavřené kontrole');
+  await advance(100);
+  await act(async () => host.querySelector<HTMLButtonElement>('.readiness-chip')!.click());
+  expect(host.querySelector('[data-preflight-status]')).toBeNull();
+  expect(host.textContent).toContain('Aktualizuji připravenost');
+  expect(runQuizPreflight).toHaveBeenCalledTimes(calls + 1);
+  await advance(120);
+  expect(runQuizPreflight).toHaveBeenCalledTimes(calls + 2);
+  expect(vi.mocked(runQuizPreflight).mock.lastCall?.[0].slides.find(slide => slide.id === 'q1')?.text).toBe('Změna při zavřené kontrole');
 });
 
 it('retains the title, description and templates together when a settings save is retried', async () => {
@@ -519,6 +534,9 @@ it('readiness includes parked edits from another question without saving or over
   await advance(220);
   await setText('correctAnswer', 'Druhá rozepsaná odpověď');
   await advance(220);
+  expect(runQuizPreflight).not.toHaveBeenCalled();
+  await act(async () => host.querySelector<HTMLButtonElement>('.readiness-chip')!.click());
+  expect(host.textContent).not.toContain('Aktualizuji připravenost');
   const checked = vi.mocked(runQuizPreflight).mock.lastCall?.[0];
   expect(checked?.slides.find(slide => slide.id === 'q1')?.text).toBe('První rozepsané zadání');
   expect(checked?.slides.find(slide => slide.id === 'q2')?.correctAnswer).toBe('Druhá rozepsaná odpověď');

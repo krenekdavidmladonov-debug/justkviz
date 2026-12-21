@@ -335,7 +335,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     return () => window.clearTimeout(timer);
   }, [validationSnapshot]);
   const preflight = useMemo(() => {
-    if (!checkedSnapshot) return null;
+    if (!preflightOpen || !checkedSnapshot || checkedSnapshot !== validationSnapshot) return null;
     const { parkedQuiz: base, validationDraft: edits } = checkedSnapshot;
     let current = base;
     if (edits) {
@@ -345,7 +345,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     return { quiz: current, result: runQuizPreflight(current, {
       source: edits ? 'LOCAL_DRAFT' : 'SAVED_QUIZ', hasUnsavedChanges: !!edits,
     }) };
-  }, [checkedSnapshot]);
+  }, [checkedSnapshot, preflightOpen, validationSnapshot]);
 
   const reload = useCallback(async (preferredKey = 'quiz', preferredSlideId?: string): Promise<EditorQuiz | null> => {
     const attempt = ++loadGeneration.current;
@@ -960,7 +960,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
 
       {preflightOpen && (
         <div className="editor-preflight-shell">
-          {validationSnapshot !== checkedSnapshot || !preflight ? <p role="status">Aktualizuji připravenost podle rozepsaných změn…</p> : <QuizPreflightPanel
+          {!preflight ? <p role="status">Aktualizuji připravenost podle rozepsaných změn…</p> : <QuizPreflightPanel
             quizId={quiz.id}
             answersReadable={can('quiz.answers.read')}
             quiz={preflight.quiz}
