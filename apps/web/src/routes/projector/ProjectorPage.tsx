@@ -10,7 +10,7 @@ import {
   type ProjectorChannel,
 } from '../../features/live/projectorChannel';
 import { observeListenFailure, restartProjectorNetwork } from '../../services/firebase/firestore';
-import { readPublicLiveStateFromServer, subscribePublicLiveState } from '../../features/live/liveRepository';
+import { subscribePublicLiveState, waitForMediaReads } from '../../features/live/liveRepository';
 import { latencyEnabled, latencyNow, openLatencyChannel } from '../../features/live/liveLatency';
 import { projectorFullscreenFailureMessage, requestProjectorFullscreen } from '../../features/live/projectorWindow';
 import type { PublicLiveState } from '../../features/live/types';
@@ -53,9 +53,9 @@ export function ProjectorPage() {
     setView('loading');
     const channel = openProjectorChannel(sessionId);
     channelRef.current = channel;
-    // Inbound channel payloads never authorize presentation, including results.
-    // The channel remains available for outbound player lifecycle and media observations.
-    let timer: number | undefined;
+    // Only Firestore can authorize a frame. The channel is outbound only.
+    let timer: number | undefined, requestedAt: number | undefined;
+    let slow = false;
     const clear = () => {
       window.clearTimeout(timer);
       accepted.current = null;
@@ -68,7 +68,10 @@ export function ProjectorPage() {
       if (value) lastRevision = value.revision;
       transport?.reset();
       window.clearTimeout(timer);
-      if (value && value.status !== 'ended') timer = window.setTimeout(connect, 8_000);
+      // Measure just the first confirmation, never the gap between slide changes.
+      if (requestedAt !== undefined) slow = performance.now() - requestedAt >= 750;
+      requestedAt = undefined;
+      if (value && value.status !== 'ended') timer = window.setTimeout(connect, slow ? 8_000 : 8_750);
       if (value && value.revision === accepted.current?.revision) return;
       accepted.current = value;
       if (isNew && latencyChannel.current) emit(value, 'snapshot');
@@ -81,23 +84,19 @@ export function ProjectorPage() {
     };
     const disconnect = () => { detach(); clear(); };
     let restarting: Promise<void> | undefined;
-    const subscribe = async () => {
+    const connect = () => {
       const current = detach();
       const show = (value: PublicLiveState | null) => { if (current === generation) accept(value); };
       const failed = () => { if (current === generation) clear(); };
-      try {
-        if (restarting) await restarting;
+      const renewing = accepted.current !== null;
+      if (renewing) timer = window.setTimeout(restart, slow ? 3_000 : 1_750);
+      const ready = renewing ? waitForMediaReads(sessionId) : Promise.resolve(restarting);
+      void ready.then(() => {
         if (current !== generation || !navigator.onLine) return;
-        // A second get on a live target can reuse its last snapshot. Reattach after
-        // quiet periods and allow the server time to confirm an unchanged slide.
-        const renewing = accepted.current !== null;
-        if (renewing) timer = window.setTimeout(restart, 3_000);
-        else await readPublicLiveStateFromServer(sessionId).then(show, failed);
-        // Keep listening after a failed read, even without a browser online event.
-        if (current === generation && navigator.onLine) unsubscribe = subscribePublicLiveState(sessionId, show, failed, renewing);
-      } catch { failed(); }
+        requestedAt = performance.now();
+        unsubscribe = subscribePublicLiveState(sessionId, show, failed, renewing);
+      }).catch(failed);
     };
-    const connect = () => { void subscribe(); };
     const restart = () => {
       if (!accepted.current || !navigator.onLine || restarting) return;
       disconnect();

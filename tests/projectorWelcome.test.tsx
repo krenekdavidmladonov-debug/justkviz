@@ -7,12 +7,10 @@ import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { SlideRenderer } from '../apps/web/src/features/presentation/SlideRenderer';
 import { ProjectorMotionContext } from '../apps/web/src/features/show-mode/ProjectorMotion';
 import { ProjectorPage } from '../apps/web/src/routes/projector/ProjectorPage';
-import { readPublicLiveStateFromServer, subscribePublicLiveState } from '../apps/web/src/features/live/liveRepository';
+import { subscribePublicLiveState } from '../apps/web/src/features/live/liveRepository';
 import type { PublicLiveState } from '../apps/web/src/features/live/types';
 
-vi.mock('../apps/web/src/features/live/liveRepository', () => ({
-  readPublicLiveStateFromServer: vi.fn(), subscribePublicLiveState: vi.fn(),
-}));
+vi.mock('../apps/web/src/features/live/liveRepository', () => ({ subscribePublicLiveState: vi.fn() }));
 
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); });
 afterEach(() => { vi.clearAllMocks(); });
@@ -67,8 +65,7 @@ test('waiting projector shows a full welcome and never renders stale question or
     answerImage: 'https://example.test/STALE-ANSWER.png', mediaSource: 'abcdefghijk',
     design: { showLogo: false, backgroundImage: 'https://example.test/STALE-BACKGROUND.png' },
   };
-  vi.mocked(readPublicLiveStateFromServer).mockResolvedValue(waiting);
-  vi.mocked(subscribePublicLiveState).mockReturnValue(() => {});
+  vi.mocked(subscribePublicLiveState).mockImplementation((_, show) => { show(waiting); return () => {}; });
   const router = createMemoryRouter([{ path: '/projector/:sessionId', element: <ProjectorPage /> }], {
     initialEntries: ['/projector/synthetic-welcome'],
   });
