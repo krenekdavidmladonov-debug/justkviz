@@ -142,7 +142,7 @@ test('separates callable and image delay, then recovers an independently offline
     const projector = await context.newPage();
     const assertNoAnswer = await watchForAnswer(projector);
     await projector.goto(projectorUrl);
-    await expect(projector.getByText('Čekáme na první slide')).toBeVisible();
+    await expect(projector.getByText('VÍTEJTE NA KVÍZU', { exact: true })).toBeVisible();
     await next(moderator);
     await expect(projector.getByRole('heading', { name: 'Začínáme' })).toBeVisible();
     const baseline = await confirmedFrame(moderator, 1);
@@ -259,7 +259,7 @@ test('times moderator audio and projector video after Play', { tag: '@media' }, 
     let projectorApiRequests = 0;
     projector.on('request', request => { if (request.url() === youtubeApi) projectorApiRequests += 1; });
     await projector.goto(projectorUrl);
-    await expect(projector.getByText('Čekáme na první slide')).toBeVisible();
+    await expect(projector.getByText('VÍTEJTE NA KVÍZU', { exact: true })).toBeVisible();
 
     for (let position = 1; position <= 5; position += 1) {
       await next(moderator);

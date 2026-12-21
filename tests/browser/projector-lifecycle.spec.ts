@@ -107,7 +107,7 @@ test('live diagnostics for connection, images, audio and video preserve playback
     await route.abort('failed');
   }, { times: 1 });
   await projector.goto(`${baseURL}/projector/${sessionId}`);
-  await expect(projector.getByText('Čekáme na první slide')).toBeVisible();
+  await expect(projector.getByText('VÍTEJTE NA KVÍZU', { exact: true })).toBeVisible();
 
   for (let position = 1; position <= 4; position += 1) await nextSlide(moderator, position);
   const alerts = moderator.locator('.live-media-alert');

@@ -90,7 +90,7 @@ test('clears a previously revealed slide when an active Firestore stream fails a
     await projector.route(isFirestoreListen, route => blocked ? route.abort('connectionfailed') : route.fallback());
 
     await projector.goto(projectorUrl);
-    await expect(projector.getByText('Čekáme na první slide')).toBeVisible();
+    await expect(projector.getByText('VÍTEJTE NA KVÍZU', { exact: true })).toBeVisible();
     await jumpToQuestion(moderator, 1);
     await expectPosition(moderator, 2);
     await expect(projector.getByText(question, { exact: true })).toBeVisible();
@@ -194,7 +194,7 @@ test('measures first-pass and repeated navigation and playback slices in a bound
     const projector = await context.newPage();
     const { assertSafe: assertNoAnswer } = await watchProjection(projector);
     await projector.goto(projectorUrl);
-    await expect(projector.getByText('Čekáme na první slide')).toBeVisible();
+    await expect(projector.getByText('VÍTEJTE NA KVÍZU', { exact: true })).toBeVisible();
     const videoPlayer = projector.locator('.projector-video-player');
     const videoPresentation = projector.locator('.video-presentation');
     const play = () => moderator.getByRole('button', { name: 'Play', exact: true }).click();
@@ -311,7 +311,7 @@ test('projects a committed navigation whose callable response is lost without cl
     const projector = await context.newPage();
     const { assertSafe: assertNoAnswer } = await watchProjection(projector);
     await projector.goto(projectorUrl);
-    await expect(projector.getByText('Čekáme na první slide')).toBeVisible();
+    await expect(projector.getByText('VÍTEJTE NA KVÍZU', { exact: true })).toBeVisible();
     await navigate(moderator);
     await expect(projector.getByRole('heading', { name: 'Začínáme' })).toBeVisible();
     await expect(trace(moderator)).toHaveAttribute('data-latency-revision', '1');
