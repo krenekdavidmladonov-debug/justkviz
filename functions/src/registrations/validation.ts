@@ -1,3 +1,4 @@
+import { hasUnsafeText, isObject } from '../request-fields.js';
 import { HttpsError } from 'firebase-functions/v2/https';
 
 import { maximumTeamMembers } from '../events/model.js';
@@ -6,20 +7,15 @@ import { normalizeTeamName } from './domain.js';
 import type { RegistrationInput } from './types.js';
 
 function record(value: unknown): Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (!isObject(value)) {
     throw new HttpsError('invalid-argument', 'Request is malformed.');
   }
-  return value as Record<string, unknown>;
+  return value;
 }
 function safeText(value: unknown, field: string, minimum: number, maximum: number): string {
   if (typeof value !== 'string') throw new HttpsError('invalid-argument', `${field} is required.`);
   const result = value.normalize('NFC').trim().replace(/\s+/gu, ' ');
-  const unsafe = [...result].some((character) => {
-    const point = character.codePointAt(0) ?? 0;
-    return point <= 0x1f || (point >= 0x7f && point <= 0x9f)
-      || (point >= 0x202a && point <= 0x202e) || (point >= 0x2066 && point <= 0x2069);
-  });
-  if (result.length < minimum || result.length > maximum || unsafe) {
+  if (result.length < minimum || result.length > maximum || hasUnsafeText(result, 'team')) {
     throw new HttpsError('invalid-argument', `${field} is invalid.`);
   }
   return result;

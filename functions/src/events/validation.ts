@@ -1,4 +1,4 @@
-import { isObject } from '../request-fields.js';
+import { hasUnsafeText, isObject } from '../request-fields.js';
 export { expectedRevision, isObject, requiredId } from '../request-fields.js';
 import { HttpsError } from 'firebase-functions/v2/https';
 
@@ -26,13 +26,7 @@ function boundedString(value: unknown, field: string, maximum: number, allowEmpt
   if (typeof value !== 'string' || value.length > maximum || (!allowEmpty && value.trim() === '')) {
     throw new HttpsError('invalid-argument', `${field} is invalid.`);
   }
-  const unsupportedCodePoint = [...value].some((character) => {
-    const codePoint = character.codePointAt(0)!;
-    return codePoint <= 31 || codePoint === 127
-      || (codePoint >= 0x202a && codePoint <= 0x202e)
-      || (codePoint >= 0x2066 && codePoint <= 0x2069);
-  });
-  if (unsupportedCodePoint) {
+  if (hasUnsafeText(value, 'event')) {
     throw new HttpsError('invalid-argument', `${field} contains unsupported control characters.`);
   }
   return value.trim();

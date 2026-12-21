@@ -25,3 +25,13 @@ export function nonNegativeInteger(data: unknown, field: string): number {
 export function expectedRevision(data: unknown, field = 'expectedRevision') {
   return nonNegativeInteger(data, field);
 }
+
+// Team names also reject C1 controls. Existing event metadata permits them.
+export function hasUnsafeText(value: string, kind: 'team' | 'event'): boolean {
+  for (const character of value) {
+    const point = character.charCodeAt(0);
+    if (point < 32 || (point >= 127 && point <= (kind === 'team' ? 159 : 127))
+      || (point >= 0x202a && point <= 0x202e) || (point >= 0x2066 && point <= 0x2069)) return true;
+  }
+  return false;
+}
