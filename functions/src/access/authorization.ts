@@ -31,21 +31,26 @@ export async function freshIdentity(auth: AuthIdentity) {
   if (Number(auth?.token.auth_time) < validAfter) throw new HttpsError('unauthenticated', 'Přihlaste se znovu.');
   return user;
 }
-export async function membership(auth: AuthIdentity, tx?: Transaction): Promise<Membership> {
-  const { uid } = identity(auth);
-  const ref = getFirestore().doc(`memberships/${uid}`);
-  const snapshot = tx ? await tx.get(ref) : await ref.get();
+function checkedMember(auth: AuthIdentity, snapshot: DocumentSnapshot, required: readonly Permission[]) {
   const member = snapshot.data() as Membership | undefined;
-  if (!member || member.uid !== uid || member.status !== 'active' || !Array.isArray(member.permissions)
+  if (!member || member.uid !== auth?.uid || member.status !== 'active' || !Array.isArray(member.permissions)
     || auth?.token.email_verified !== true || !Number.isFinite(Number(auth.token.auth_time))
     || Number(auth.token.auth_time) <= member.sessionValidAfter) {
     throw new HttpsError('permission-denied', 'Přístup není aktivní. Přihlaste se znovu nebo kontaktujte správce.');
   }
+  if (!required.every(p => hasPermission(member, p))) throw new HttpsError('permission-denied', 'K této činnosti nemáte oprávnění.');
   return member;
 }
+function assertScope(member: Membership, resource: Resource, createdBy: unknown) {
+  const scope = resource.kind === 'quiz' ? member.quizzes : member.events;
+  if (!scopeAllows(scope, resource.id, member.uid, createdBy)) throw new HttpsError('permission-denied', 'K tomuto obsahu nemáte přístup.');
+}
+export async function membership(auth: AuthIdentity, tx?: Transaction, required: readonly Permission[] = []): Promise<Membership> {
+  const ref = getFirestore().doc(`memberships/${identity(auth).uid}`);
+  return checkedMember(auth, tx ? await tx.get(ref) : await ref.get(), required);
+}
 export async function authorize(auth: AuthIdentity, required: readonly Permission[], resource?: Resource, tx?: Transaction) {
-  const member = await membership(auth, tx);
-  if (!required.every(p => hasPermission(member, p))) throw new HttpsError('permission-denied', 'K této činnosti nemáte oprávnění.');
+  const member = await membership(auth, tx, required);
   if (resource) {
     const scope = resource.kind === 'quiz' ? member.quizzes : member.events;
     let createdBy: unknown;
@@ -57,7 +62,7 @@ export async function authorize(auth: AuthIdentity, required: readonly Permissio
         createdBy = (tx ? await tx.get(tombstone) : await tombstone.get()).data()?.createdBy;
       }
     }
-    if (!scopeAllows(scope, resource.id, member.uid, createdBy)) throw new HttpsError('permission-denied', 'K tomuto obsahu nemáte přístup.');
+    assertScope(member, resource, createdBy);
   }
   return member;
 }
@@ -82,9 +87,13 @@ export async function authorizeOperation(name: string, request: CallableRequest,
   const quiz = (): Resource => ({ kind: 'quiz', id: resourceId(data?.quizId) });
   const event = (): Resource => ({ kind: 'event', id: resourceId(data?.eventId) });
   const activeQuiz = async (required: readonly Permission[]) => {
-    const resource = quiz(), member = await authorize(request.auth, required, resource, tx);
-    const ref = getFirestore().doc(`quizzes/${resource.id}`);
-    assertQuizActive(await read(ref));
+    const resource = quiz(), db = getFirestore(), ref = db.doc(`quizzes/${resource.id}`);
+    const [profile, quizDoc] = await (tx ?? db).getAll(db.doc(`memberships/${identity(request.auth).uid}`), ref);
+    const member = checkedMember(request.auth, profile!, required);
+    const stored = quizDoc!.data();
+    assertScope(member, resource, stored?.createdBy);
+    assertQuizActive(stored);
+    checked?.set(ref.path, quizDoc!);
     return member;
   };
   if (name === 'trashQuiz' || name === 'restoreQuiz') return authorize(request.auth, ['quiz.read', 'quiz.delete'], quiz(), tx);

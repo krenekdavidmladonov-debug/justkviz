@@ -17,6 +17,7 @@ function read(target: Ref) {
   return Promise.resolve({ docs, size: docs.length });
 }
 const database = {
+  getAll: (...refs: Ref[]) => Promise.all(refs.map(read)),
   doc: (path: string) => ref(path), collection: (path: string) => ref(path),
   async runTransaction<T>(run: (tx: unknown) => Promise<T>) {
     store.beforeTransaction?.();
@@ -50,9 +51,10 @@ beforeEach(() => {
 });
 
 test('reuses authorized reads only inside one transaction attempt, even if the SDK retries with the same object', async () => {
+  member({ quizzes: { mode: 'own', ids: [] } });
   const get = vi.fn(read);
   const retry = { runTransaction: async (run: (tx: { get: typeof get }) => Promise<unknown>) => {
-    const tx = { get };
+    const tx = { get, getAll: (...refs: Ref[]) => Promise.all(refs.map(ref => get(ref))) };
     await run(tx);
     member({ status: 'suspended' });
     return run(tx);
@@ -67,6 +69,16 @@ test('reuses authorized reads only inside one transaction attempt, even if the S
   await expect(edit.run(request({ quizId: 'q' }))).rejects.toMatchObject({ code: 'permission-denied' });
   expect(handler).toHaveBeenCalledOnce();
   expect(get.mock.calls.filter(([doc]) => doc.path === 'memberships/staff')).toHaveLength(2);
+});
+
+test('rechecks quiz ownership after an authorized mutation before returning the result', async () => {
+  member({ quizzes: { mode: 'own', ids: [] } });
+  const edit = securedOnCall('updateQuizSlide', {}, () => {
+    store.records['quizzes/q']!.createdBy = 'other';
+    return 'private';
+  });
+  await expect(edit.run(request({ quizId: 'q' }))).rejects.toMatchObject({ code: 'permission-denied' });
+  expect(store.records['quizzes/q']!.createdBy).toBe('other');
 });
 
 test('legacy root soft delete/restore advances revision and preserves source, media and public records', async () => {
