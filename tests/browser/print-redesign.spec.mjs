@@ -97,19 +97,21 @@ test('event materials use frozen questions, real PDF preview/download and respon
     editorQuiz = (await fixture.call('createQuiz', { requestId: randomUUID(), title: 'Syntetický tiskový vzhled' })).quizId;
     await page.goto('/admin/quizzes/' + editorQuiz + '/edit'); await page.getByText('Tiskové materiály', { exact: true }).click();
     const sample = page.locator('.print-editor-preview img');
-    await expect(sample).toHaveAttribute('src', '/print-samples/player-standard.png');
-    await expect(page.getByRole('link', { name: 'Zvětšit ukázku', exact: true })).toHaveAttribute('href', '/print-samples/player-standard.png');
-    await expect(sample).toBeVisible();
-    await expect.poll(() => sample.evaluate(image => image.complete && image.naturalWidth > 0)).toBe(true);
+    async function expectSample(name) {
+      await expect(sample).toBeVisible();
+      await expect.poll(() => sample.evaluate(image =>
+        image.complete && image.naturalWidth ? new URL(image.currentSrc).pathname : null)).toBe('/print-samples/' + name + '.png');
+      await expect(page.getByRole('link', { name: 'Zvětšit ukázku', exact: true })).toHaveAttribute('href', await sample.getAttribute('src'));
+    }
+    await expectSample('player-standard');
     await page.getByRole('combobox', { name: 'Šablona odpovědních archů', exact: true }).selectOption('compact');
-    await expect(sample).toHaveAttribute('src', '/print-samples/player-compact.png');
-    await expect(page.getByRole('link', { name: 'Zvětšit ukázku', exact: true })).toHaveAttribute('href', '/print-samples/player-compact.png');
+    await expectSample('player-compact');
     await page.getByRole('button', { name: 'Správné odpovědi', exact: true }).click();
-    await expect(sample).toHaveAttribute('src', '/print-samples/organizer.png');
+    await expectSample('organizer');
     await page.getByRole('button', { name: 'Bodovací tabulka', exact: true }).click();
-    await expect(sample).toHaveAttribute('src', '/print-samples/score.png');
+    await expectSample('score');
     await page.getByRole('button', { name: 'Hráčský arch', exact: true }).click();
-    await expect(sample).toHaveAttribute('src', '/print-samples/player-compact.png');
+    await expectSample('player-compact');
     await expect(page.locator('.print-template-settings details')).toHaveCount(0);
     for (const width of [1440, 768, 390]) {
       await page.setViewportSize({ width, height: 1000 });
