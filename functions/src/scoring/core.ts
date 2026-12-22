@@ -8,10 +8,10 @@ import { isObject } from '../events/validation.js';
 import { parseScoreRequest, parseRoundScoreRequest } from './validation.js';
 
 export type ScoreInput = ReturnType<typeof parseScoreRequest>;
-export type ScoreActor = { key: string; audit: { actorUid: string } | { actorAccessId: string; actorLabel: string } };
+export type ScoreActor = { event?: Record<string, unknown>; startVersion?: Timestamp; key: string; audit: { actorUid: string } | { actorAccessId: string; actorLabel: string } };
 export const scoreHash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-type Authorize = (transaction: Transaction) => Promise<ScoreActor>;
+type Authorize = (transaction: Transaction, opening: boolean) => Promise<ScoreActor>;
 type RoundInput = ReturnType<typeof parseRoundScoreRequest>;
 type SavedScore = { teamId: string; scoreId: string; revision: number; halfPoints: number | null };
 
@@ -32,14 +32,19 @@ async function commitScores<T>(input: ScoreInput | RoundInput, authorize: Author
   const entries = batch ? input.scores : [input];
   const db = getFirestore(), eventRef = db.collection('events').doc(input.eventId);
   const fingerprint = scoreHash(input);
-  return runAccessTransaction(db, async transaction => {
-    const actor = await authorize(transaction);
-    const event = (await transaction.get(eventRef)).data();
+  const retry = new Error('Recheck event in transaction');
+  let starting = false;
+  const commit = (opening: boolean) => runAccessTransaction(db, async (transaction, read) => {
+    starting = false;
+    const actor = await authorize(transaction, opening);
+    const event = actor.event ?? (await read(eventRef)).data();
     if (!event) throw new HttpsError('not-found', 'Event was not found.');
     assertScoringEpoch(event, input.scoringEpoch ?? 0);
     const operationRef = eventRef.collection('scoreOperations').doc(scoreHash([actor.key, input.eventId, batch ? 'saveEventRoundScores' : 'saveEventScore', input.requestId]));
     const operation = (await transaction.get(operationRef)).data();
     if (operation) {
+      // Replays and conflicts return data without committing an event precondition.
+      if (actor.startVersion) throw retry;
       if (operation.fingerprint !== fingerprint) throw new HttpsError('already-exists', 'Request ID was used with different content.');
       return operation.response as T;
     }
@@ -47,13 +52,13 @@ async function commitScores<T>(input: ScoreInput | RoundInput, authorize: Author
     if (!['ready', 'live', 'finalizing'].includes(event.lifecycleStatus as string)) throw new HttpsError('failed-precondition', 'This event cannot be scored.');
     if (!isObject(event.quizAssignment) || event.quizAssignment.snapshotId !== input.snapshotId || !isObject(event.scoring) || event.scoring.unitScale !== 2 || typeof event.scoring.started !== 'boolean') throw new HttpsError('failed-precondition', 'The event snapshot or scoring configuration changed.');
     const snapshotRef = db.collection('quizSnapshots').doc(input.snapshotId);
-    const [snapshot, round] = await transaction.getAll(snapshotRef, snapshotRef.collection('rounds').doc(input.roundId));
-    if (!snapshot?.exists || !round?.exists) throw new HttpsError('not-found', 'Snapshot round was not found.');
     const records = entries.map(score => {
       const scoreId = scoreHash([score.teamId, input.roundId]);
       return { input: score, scoreId, teamRef: eventRef.collection('registrations').doc(score.teamId), scoreRef: eventRef.collection('scores').doc(scoreId) };
     });
-    const documents = await transaction.getAll(...records.flatMap(row => [row.teamRef, row.scoreRef]));
+    const [snapshot, round, ...documents] = await transaction.getAll(snapshotRef, snapshotRef.collection('rounds').doc(input.roundId),
+      ...records.flatMap(row => [row.teamRef, row.scoreRef]));
+    if (!snapshot?.exists || !round?.exists) throw new HttpsError('not-found', 'Snapshot round was not found.');
     const rows = records.map((row, index) => {
       const team = documents[index * 2]!.data(), current = documents[index * 2 + 1]!.data();
       if (!team || team.eventId !== input.eventId) throw new HttpsError('not-found', 'Team was not found in this event.');
@@ -63,6 +68,7 @@ async function commitScores<T>(input: ScoreInput | RoundInput, authorize: Author
       return { ...row, revision, previous };
     });
     const conflicts = rows.filter(row => row.revision !== row.input.expectedRevision).map(row => ({ teamId: row.input.teamId, revision: row.revision, halfPoints: row.previous }));
+    if (conflicts.length && actor.startVersion) throw retry;
     if (!batch && conflicts.length) {
       const { revision, halfPoints } = conflicts[0]!;
       throw new HttpsError('aborted', 'Score changed in another client.', { revision, halfPoints });
@@ -83,11 +89,18 @@ async function commitScores<T>(input: ScoreInput | RoundInput, authorize: Author
     transaction.create(operationRef, { fingerprint, response, ...actor.audit, createdAt: now });
     if (!event.scoring.started) {
       if (!Number.isSafeInteger(event.revision) || (event.revision as number) >= Number.MAX_SAFE_INTEGER) throw new HttpsError('failed-precondition', 'Invalid event revision.');
+      starting = !!actor.startVersion;
       transaction.update(eventRef, { 'scoring.started': true, revision: (event.revision as number) + 1, updatedAt: now,
-        ...('actorUid' in actor.audit ? { updatedBy: actor.audit.actorUid } : { updatedBy: FieldValue.delete(), updatedByAccessId: actor.audit.actorAccessId }) });
+        ...('actorUid' in actor.audit ? { updatedBy: actor.audit.actorUid } : { updatedBy: FieldValue.delete(), updatedByAccessId: actor.audit.actorAccessId }) },
+        actor.startVersion ? { lastUpdateTime: actor.startVersion } : { exists: true });
     }
     return response;
   });
+  try { return await commit(true); }
+  catch (error) {
+    if (error === retry || (starting && isObject(error) && error.code === 9)) return commit(false);
+    throw error;
+  }
 }
 
 /** Check before receipt replay as well as every new write, including an empty cell. */

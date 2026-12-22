@@ -52,7 +52,7 @@ try {
  const roundId=payload.rounds[0].id;let revision=0;
  const score=(patch={})=>({eventId:a.eventId,snapshotId:a.snapshotId,teamId:a.teamId,roundId,requestId:randomUUID(),expectedRevision:revision,halfPoints:5,reason:'',...patch});
  const save=(credential,request)=>anon.call('saveRefereeScore',{credential,score:request});
- const initial=score();const [one,two]=await Promise.all([save(c,initial),save(c,initial)]);assert.deepEqual(one,two);revision=1;assert.equal((await a.ref.get()).data().updatedByAccessId,c.accessId);assert.equal((await a.ref.get()).data().updatedBy,undefined);pass();
+ const initial=score(), beforeStart=(await a.ref.get()).get('revision');const [one,two]=await Promise.all([save(c,initial),save(c,initial)]);assert.deepEqual(one,two);assert.equal((await a.ref.get()).get('revision'),beforeStart+1);revision=1;assert.equal((await a.ref.get()).data().updatedByAccessId,c.accessId);assert.equal((await a.ref.get()).data().updatedBy,undefined);pass();
  await denied(save(c,score({halfPoints:7})),'invalid-argument');await denied(save(c,score({halfPoints:.5})),'invalid-argument');await denied(save(c,score({actorLabel:'forged',halfPoints:7,reason:'forged'})),'invalid-argument');await denied(save(c,score({eventId:b.eventId})),'invalid-argument');
  await denied(save(c,score({teamId:b.teamId,reason:'foreign'})),'not-found');
  await save(c,score({halfPoints:7,reason:'Referee correction'}));revision=2;
@@ -74,6 +74,9 @@ try {
  const newQuiz=await sync(delta.cursor);assert.equal(newQuiz.sync,'full');assert.equal(newQuiz.snapshotId,b.snapshotId);
  await a.ref.update({quizAssignment:{}});await denied(anon.call('readRefereeEvent',c),'failed-precondition');await a.ref.update({quizAssignment:assignment});pass();
  const grant2=await staff.call('issueRefereeAccess',{...issueData,requestId:randomUUID(),label:'Rozhodčí B'}), c2={...c,accessId:grant2.accessId,key:grant2.key};
+ const shared=await sync(), other=await sync(shared.cursor,c2);
+ assert.equal(other.sync,'full');assert.equal(other.label,'Rozhodčí B');assert.deepEqual(other.scores,shared.scores);
+ assert.notEqual(other.cursor,shared.cursor);assert.equal((await sync(other.cursor,c2)).sync,'unchanged');
  for(const contenders of [()=>[save(c,score({halfPoints:8,reason:'first'})),staff.call('saveEventScore',score({halfPoints:9,reason:'staff'}))],()=>[save(c,score({halfPoints:10,reason:'ref one'})),save(c2,score({halfPoints:11,reason:'ref two'}))]]){const results=await Promise.allSettled(contenders());assert.equal(results.filter(r=>r.status==='fulfilled').length,1);assert.equal(results.find(r=>r.status==='rejected').reason.code,'functions/aborted');revision++;}pass();
  assert.deepEqual(await save(c,initial),one);assert.equal((await historyRef.get()).size,4);pass();
  for(const path of [`events/${a.eventId}`,`events/${a.eventId}/registrations/${a.teamId}`,`quizSnapshots/${a.snapshotId}`,`quizSnapshots/${a.snapshotId}/rounds/${roundId}`,`events/${a.eventId}/refereeAccess/${c.accessId}`,`events/${a.eventId}/scores/${one.scoreId}`,`events/${a.eventId}/scores/${one.scoreId}/history/1`]){await assert.rejects(getDoc(doc(anon.store,path)),e=>e.code==='permission-denied');await assert.rejects(setDoc(doc(anon.store,path),{forged:true}),e=>e.code==='permission-denied');}pass();

@@ -98,7 +98,7 @@ async function throttle(request: CallableRequest) {
   }
   await db().runTransaction(async tx => { tx.set(ref, next((await tx.get(ref)).data())); });
 }
-async function accessIn(transaction: Transaction, c: RefereeCredential) {
+async function accessIn(transaction: Transaction, c: RefereeCredential, opening = false) {
   const grant = (await transaction.get(db().doc(`events/${c.eventId}/refereeAccess/${c.accessId}`))).data();
   const supplied = Buffer.from(digest(c.key));
   // Always compare equal-length hashes before disclosing any grant state.
@@ -108,7 +108,11 @@ async function accessIn(transaction: Transaction, c: RefereeCredential) {
   if (grant.revoked === true) throw deny('revoked');
   if (!(grant.expiresAt instanceof Timestamp)) throw new HttpsError('failed-precondition', 'Platnost přístupu není správně nastavená. Požádejte organizátora o kontrolu.');
   if (grant.expiresAt.toMillis() <= Date.now()) throw deny('expired');
-  const event = (await transaction.get(db().doc('events/' + c.eventId))).data();
+  const ref = db().doc('events/' + c.eventId);
+  // Only an opening write can pin the event version at commit instead of locking it.
+  const candidate = opening ? await ref.get() : undefined;
+  const first = candidate?.get('scoring.started') === false ? candidate : undefined;
+  const event = (first ?? await transaction.get(ref)).data();
   if (!event) throw deny('event-closed');
   // Delegated bearer access cannot outlive the issuer's current ability to grant scoring.
   // Legacy grants retain their original issuer; rotation explicitly transfers issuance.
@@ -125,7 +129,7 @@ async function accessIn(transaction: Transaction, c: RefereeCredential) {
   if (!identity || identity.disabled || !identity.emailVerified) throw deny('issuer-inactive');
   if (!eventOperational(event) || !['ready', 'live', 'finalizing'].includes(event.lifecycleStatus as string)
     || (event.capabilityVersion ?? 0) !== (grant.capabilityVersion ?? 0)) throw deny('event-closed');
-  return { grant, event };
+  return { grant, event, startVersion: first?.updateTime };
 }
 function snapshotIn(event: Record<string, unknown>): string {
   if (!isObject(event.quizAssignment) || typeof event.quizAssignment.snapshotId !== 'string' || !event.quizAssignment.snapshotId) {
@@ -146,10 +150,11 @@ export const readRefereeEvent = onCall(options, async request => {
     const registrations = await transaction.get(root.collection('registrations').where('status', '==', 'accepted').select('teamName', 'createdAt'));
     const teams = registrationOrder(registrations.docs).map(d => ({ id: d.id, name: String(d.data().teamName) }));
     const sync = data.sync === true;
-    const shape = sync ? fingerprint([c.eventId, c.accessId, snapshotId, scoringEpoch, teams]) : undefined;
-    const scores = await currentScores(transaction, root.collection('scores'), new Set(teams.map(team => team.id)), shape);
+    const roster = sync ? fingerprint([c.eventId, snapshotId, scoringEpoch, teams]) : undefined;
+    const scores = await currentScores(transaction, root.collection('scores'), new Set(teams.map(team => team.id)), roster);
     let cursor: string | undefined;
-    if (shape) {
+    if (roster) {
+      const shape = fingerprint([c.eventId, c.accessId, snapshotId, scoringEpoch, teams]);
       const previous = parseCursor(data.cursor);
       const metadata = fingerprint(meta);
       cursor = [shape, scores.version, metadata].join('.');
@@ -183,9 +188,9 @@ export const saveRefereeScore = onCall(options, async request => {
   if (batch && Object.keys(data).some(key => !['credential', 'score'].includes(key))) throw new HttpsError('invalid-argument', 'Unsupported round request.');
   const input = batch ? parseRoundScoreRequest(data.score) : parseScoreRequest(data.score);
   if (input.eventId !== c.eventId) throw new HttpsError('invalid-argument', 'Body patří k jiné akci než odkaz rozhodčího.');
-  const authorize = async (transaction: Transaction) => {
-    const { grant } = await accessIn(transaction, c);
-    return { key: 'referee:' + c.accessId, audit: { actorAccessId: c.accessId, actorLabel: String(grant.label) } };
+  const authorize = async (transaction: Transaction, opening: boolean) => {
+    const { grant, event, startVersion } = await accessIn(transaction, c, opening);
+    return { event, startVersion, key: 'referee:' + c.accessId, audit: { actorAccessId: c.accessId, actorLabel: String(grant.label) } };
   };
   return 'scores' in input ? commitRoundScores(input, authorize) : commitScore(input, authorize);
 });
