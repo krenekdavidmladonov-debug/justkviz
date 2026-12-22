@@ -67,8 +67,7 @@ export function ProjectorPage() {
       if (value) lastRevision = value.revision;
       transport?.reset();
       window.clearTimeout(timer);
-      // Check new frames sooner. An unchanged frame can keep the quieter cadence.
-      if (value && value.status !== 'ended') timer = window.setTimeout(connect, isNew ? 7_500 : 8_750);
+      if (value && value.status !== 'ended') timer = window.setTimeout(connect, 6_500);
       if (value && value.revision === accepted.current?.revision) return;
       accepted.current = value;
       if (isNew && latencyChannel.current) emit(value, 'snapshot');

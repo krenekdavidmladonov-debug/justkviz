@@ -91,8 +91,8 @@ test.each([false, true])('a 2.8 s spike keeps the frame but a stalled renewal cl
     act(() => listen.mock.calls[0]![1](firstState));
     const frame = host.querySelector('.projector-viewport');
     expect(frame).not.toBeNull();
-    for (const [index, idle] of [7_500, 8_750].entries()) {
-      await advance(idle - 1);
+    for (let index = 0; index < 2; index++) {
+      await advance(6_499);
       expect(listen).toHaveBeenCalledTimes(index + 1);
       await advance(1 + 2_800);
       expect(host.querySelector('.projector-viewport')).toBe(frame);
@@ -100,7 +100,7 @@ test.each([false, true])('a 2.8 s spike keeps the frame but a stalled renewal cl
     }
     act(() => listen.mock.calls[2]![1]({ ...firstState, revision: firstState.revision + 1 }));
     if (stalled) vi.mocked(waitForMediaReads).mockReturnValueOnce(new Promise(() => {}));
-    await advance(10_499);
+    await advance(9_499);
     expect(listen).toHaveBeenCalledTimes(stalled ? 3 : 4);
     const late = listen.mock.calls.at(-1)![1];
     expect(host.querySelector('.projector-viewport')).toBe(frame);
