@@ -220,6 +220,9 @@ The saveEventScore callable checks the current Auth account's existence, disable
 
 Referee access is a separate per-event bearer capability, not a staff role or Firestore claim. Grants and rate-limit counters remain server-only. Every protected transaction checks current grant validity and event state; revocation conflicts with in-flight score transactions. See [REFEREE_ACCESS.md](archive/REFEREE_ACCESS.md) for delivery limits, payload allowlists, expiry and tests.
 
+Referee polling reads the grant, issuer membership, event, roster and scores at the server timestamp of that request's successful rate-limit write. When the limiter falls back to a transaction, polling uses a standard transaction too. A revocation after the snapshot may overlap the response. Issuer Auth is checked on every request. Only score rows for the same event, snapshot, scoring epoch and roster can be reused after checking their revisions. Cursors stay grant-specific.
+
+An opening referee write checks the event update time at commit. A competing event update, receipt replay or score conflict on this path requires a fresh transaction with renewed authorization before returning any result.
 
 Interim result publication checks current Auth at invocation and rechecks active membership, `event.live` and event scope on every transaction attempt. It also validates event/session/snapshot binding, accepted roster, included scores and source fingerprint. Public output is a fresh allowlist of only the reviewed current page; private result versions require scoped `event.read`, scores follow the same scoped read boundary, and operation/audit records remain server-only. Every client write is denied. Referee and registration management capabilities confer no publication access. See [INTERIM_RESULTS.md](archive/INTERIM_RESULTS.md).
 

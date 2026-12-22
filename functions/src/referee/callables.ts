@@ -88,9 +88,8 @@ async function throttle(request: CallableRequest) {
   for (let attempt = 0; attempt < 4; attempt++) {
     const current = await ref.get(), value = next(current.data());
     try {
-      if (current.updateTime) await ref.update(value, { lastUpdateTime: current.updateTime });
-      else await ref.create(value);
-      return;
+      const result = current.updateTime ? await ref.update(value, { lastUpdateTime: current.updateTime }) : await ref.create(value);
+      return result.writeTime;
     } catch (error) {
       // Only a competing create or a changed version can be retried here.
       if (!isObject(error) || (error.code !== 6 && error.code !== 9)) throw error;
@@ -140,7 +139,7 @@ function snapshotIn(event: Record<string, unknown>): string {
 export const readRefereeEvent = onCall(options, async request => {
   if (isWarmupPing(request.data)) return warmupResponse();
   const data = record(request.data);
-  const c = credential(data); await throttle(request);
+  const c = credential(data), readTime = await throttle(request);
   return db().runTransaction(async transaction => {
     const { grant, event } = await accessIn(transaction, c);
     const snapshotId = snapshotIn(event);
@@ -169,7 +168,8 @@ export const readRefereeEvent = onCall(options, async request => {
     return { eventId: c.eventId, ...meta, snapshotId, scoringEpoch,
       rounds: rounds.docs.map(d => ({ id: d.id, title: String(d.data().title ?? 'Kolo'), questionCount: counts.get(d.id)! })),
       teams, scores: scores.rows.map(row => row.score), ...(cursor ? { sync: 'full', cursor } : {}) };
-  });
+  // Pin polls to this request's server timestamp so they don't lock concurrent scores.
+  }, readTime ? { readOnly: true, readTime } : undefined);
 });
 export const readRefereeHistory = onCall(options, async request => {
   const c = credential(request.data), data = record(request.data), teamId = id(data, 'teamId'), roundId = id(data, 'roundId'); await throttle(request);
