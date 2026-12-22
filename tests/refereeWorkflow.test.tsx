@@ -25,8 +25,8 @@ function fixture(): RefereeEvent {
     scores: [{ teamId: 'a', roundId: 'r1', halfPoints: 0, revision: 1 }, { teamId: 'b', roundId: 'r1', halfPoints: null, revision: 2 }, { teamId: 'c', roundId: 'r2', halfPoints: 5, revision: 1 }] };
 }
 const points = (team: string) => host.querySelector<HTMLInputElement>('input[aria-label="Body — ' + team + '"]')!;
-async function input(team: string, value: string) {
-  const element = points(team);
+const input = (team: string, value: string) => fill(points(team), value);
+async function fill(element: HTMLInputElement, value: string) {
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(element, value); element.dispatchEvent(new Event('input', { bubbles: true })); });
 }
 async function click(label: string) { await act(async () => [...host.querySelectorAll('button')].find(button => button.textContent === label)!.click()); }
@@ -118,11 +118,35 @@ describe('round-first referee workflow', () => {
     const unload = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(unload); expect(unload.defaultPrevented).toBe(true);
     await act(async () => router.navigate('/elsewhere')); expect(router.state.location.pathname).toBe('/referee/event');
   });
+  it('loads the selected score history only when requested', async () => {
+    await render();
+    expect(historyReferee).not.toHaveBeenCalled();
+    await click('Historie změn');
+    expect(historyReferee).toHaveBeenCalledWith(expect.objectContaining({ eventId: 'event' }), 'a', 'r1');
+    expect(host.textContent).toContain('Žádné zápisy.');
+  });
+  it('keeps the draft on a server conflict and requires explicit rebasing before saving', async () => {
+    await render(); await input('Beta', '1');
+    vi.mocked(writeRefereeRound).mockRejectedValueOnce({ code: 'functions/aborted', details: { scores: [{ teamId: 'b', revision: 3, halfPoints: 4 }] } });
+    await click('Uložit body celého kola');
+    expect(points('Beta').value).toBe('1');
+    expect(host.textContent).toContain('Aktuálně uloženo: 2 body');
+    expect(host.querySelector<HTMLButtonElement>('.round-score-save button')!.disabled).toBe(true);
+    await click('Připravit opravu aktuální revize');
+    const reason = host.querySelector<HTMLInputElement>('[data-team-id="b"] .round-score-reason input')!;
+    await fill(reason, 'Přepočet');
+    vi.mocked(writeRefereeRound).mockResolvedValueOnce({ scores: [{ teamId: 'b', revision: 4, halfPoints: 2 }] });
+    await click('Uložit body celého kola');
+    expect(writeRefereeRound).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ scores: [{ teamId: 'b', expectedRevision: 3, halfPoints: 2, reason: 'Přepočet' }] }));
+  });
   it('blocks round switches and navigation until the whole transaction is confirmed', async () => {
     const router = await render(); await input('Beta', '1');
     let finish!: (value: RoundScoreResponse) => void;
     vi.mocked(writeRefereeRound).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
     await click('Uložit body celého kola'); const confirm = vi.fn(() => true); window.confirm = confirm;
+    act(() => { host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+    expect(writeRefereeRound).toHaveBeenCalledTimes(1);
+    const unload = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(unload); expect(unload.defaultPrevented).toBe(true);
     expect(host.querySelector('select')!.disabled).toBe(true); expect(points('Gama').disabled).toBe(true);
     await act(async () => router.navigate('/elsewhere')); expect(router.state.location.pathname).toBe('/referee/event'); expect(confirm).not.toHaveBeenCalled();
     await act(async () => finish({ scores: [{ teamId: 'b', revision: 3, halfPoints: 2 }] }));
@@ -214,7 +238,7 @@ describe('round-first referee workflow', () => {
     await click('Uložit body celého kola'); expect(writeRefereeRound).not.toHaveBeenCalled();
     await input('Beta', '0'); await click('Uložit body celého kola'); expect(writeRefereeRound).not.toHaveBeenCalled();
     const reason = host.querySelector<HTMLInputElement>('[data-team-id="a"] .round-score-reason input')!;
-    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(reason, 'Přepočet'); reason.dispatchEvent(new Event('input', { bubbles: true })); });
+    await fill(reason, 'Přepočet');
     vi.mocked(writeRefereeRound).mockResolvedValue({ scores: [{ teamId: 'a', revision: 2, halfPoints: 6 }, { teamId: 'b', revision: 3, halfPoints: 0 }] });
     await click('Uložit body celého kola');
     expect(writeRefereeRound).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ scores: [
@@ -226,7 +250,7 @@ describe('round-first referee workflow', () => {
     expect(writeRefereeRound).not.toHaveBeenCalled(); expect(host.textContent).toContain('Zadejte nezáporné body');
     await click('Vrátit na nezadáno'); await click('Uložit body celého kola'); expect(writeRefereeRound).not.toHaveBeenCalled();
     const reason = host.querySelector<HTMLInputElement>('[data-team-id="a"] .round-score-reason input')!;
-    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(reason, 'Chybný tým'); reason.dispatchEvent(new Event('input', { bubbles: true })); });
+    await fill(reason, 'Chybný tým');
     await click('Uložit body celého kola'); expect(writeRefereeRound).not.toHaveBeenCalled();
     window.confirm = vi.fn(() => true); vi.mocked(writeRefereeRound).mockResolvedValue({ scores: [{ teamId: 'a', revision: 2, halfPoints: null }] });
     await click('Uložit body celého kola');
