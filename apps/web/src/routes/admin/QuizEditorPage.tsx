@@ -315,10 +315,21 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     setPendingSelection(null);
   }, [blocker, continueAfterSave, pendingSelection]);
   const semantic = useMemo(() => quiz === null ? null : buildSemanticQuizModel(quiz), [quiz]);
+  const practiceAvailable = useMemo(() => quiz !== null && practiceSlides(quiz).length > 0, [quiz]);
   const selectedRound = semantic === null ? undefined : roundForSelection(selectedKey, semantic)
     ?? (selectedKey === 'draft' ? semantic.rounds.find((round) => round.id === draft?.roundId) : undefined);
-  const workingCopy = { quiz, draft, dirtySlide, dirtyRound, dirtyQuiz, selectedKey, roundTitle, pendingCreate,
-    roundId: selectedRound?.id, metadata: settings };
+  const collectEntries = useCallback((saveAs?: 'draft' | 'ready') => {
+    const entries = { ...parkedRef.current };
+    // Save the active entry last, after any previously parked edits.
+    delete entries[selectedKey];
+    if (dirtySlide || dirtyRound || saveAs !== undefined) entries[selectedKey] = {
+      draft: draft !== null && saveAs !== undefined ? { ...draft, authoringStatus: saveAs } : draft,
+      dirtySlide: dirtySlide || saveAs !== undefined, dirtyRound, roundTitle,
+      roundId: selectedRound?.id, pendingCreate,
+    };
+    return entries;
+  }, [selectedKey, dirtySlide, dirtyRound, draft, roundTitle, selectedRound?.id, pendingCreate]);
+  const workingCopy = { quiz, draft, selectedKey, collectEntries, metadata: dirtyQuiz ? settings : null };
   const driveWorkingCopy = useRef(workingCopy);
   driveWorkingCopy.current = workingCopy;
   const parkedQuiz = useMemo(() => quiz && overlayEntries(quiz, parked), [quiz, parked]);
@@ -351,6 +362,17 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     }) };
   }, [checkedSnapshot, preflightOpen, validationSnapshot]);
 
+  const resetWorkingCopy = useCallback((saved: EditorQuiz) => {
+    setSettings(quizMetadata(saved));
+    setDirtySlide(false);
+    setDirtyQuiz(false);
+    setDirtyRound(false);
+    setParked({});
+    setPendingCreate(null);
+    setSaveFailed(false);
+    setError(null);
+  }, [setParked]);
+
   const reload = useCallback(async (preferredKey = 'quiz', preferredSlideId?: string): Promise<EditorQuiz | null> => {
     const attempt = ++loadGeneration.current;
     if (!quizId) {
@@ -366,19 +388,12 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
         return null;
       }
       setQuiz(loaded);
-      setSettings(quizMetadata(loaded));
+      resetWorkingCopy(loaded);
       setSelectedKey(preferredSlideId === undefined ? preferredKey : selectionForSlide(preferredSlideId, buildSemanticQuizModel(loaded)));
-      setDirtySlide(false);
-      setDirtyQuiz(false);
-      setDirtyRound(false);
-      setParked({});
-      setPendingCreate(null);
       setTouched(new Set());
       setShowReadiness(false);
       setPreflightOpen(false);
-      setSaveFailed(false);
       setRefreshFailure(null);
-      setError(null);
       return loaded;
     } catch (loadError) {
       if (attempt === loadGeneration.current) setError(safeErrorMessage(loadError));
@@ -386,7 +401,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     } finally {
       if (attempt === loadGeneration.current) setLoading(false);
     }
-  }, [quizId, setParked]);
+  }, [quizId, resetWorkingCopy]);
 
   useEffect(() => {
     void reload();
@@ -403,13 +418,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
         || !editorState.current.driveEnabled || savePending.current || uploadPending.current) return;
       const current = driveWorkingCopy.current;
       if (!current.quiz) return;
-      const entries: Record<string, PendingEditorEntry> = { ...parkedRef.current };
-      delete entries[current.selectedKey];
-      if (current.dirtySlide || current.dirtyRound) entries[current.selectedKey] = {
-        draft: current.draft, dirtySlide: current.dirtySlide, dirtyRound: current.dirtyRound, roundTitle: current.roundTitle,
-        roundId: current.roundId, pendingCreate: current.pendingCreate,
-      };
-      const rebased = rebaseDriveChanges(current.quiz, loaded, entries, current.dirtyQuiz ? current.metadata : null);
+      const rebased = rebaseDriveChanges(current.quiz, loaded, current.collectEntries(), current.metadata);
       if (!rebased) { setError(driveConflictMessage); setSaveFailed(true); return; }
       driveRefreshApplied.current = driveRefreshNeeded;
       setParked(rebased.entries);
@@ -515,13 +524,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
 
   const saveAll = useCallback(async (afterKey = selectedKey, saveAs?: 'draft' | 'ready'): Promise<EditorQuiz | null> => {
     if (quiz === null || editingDisabled || leaving || semantic === null || uploadPending.current || savePending.current) return null;
-    let entries: Record<string, PendingEditorEntry> = { ...parkedRef.current };
-    delete entries[selectedKey];
-    if (dirtySlide || dirtyRound || saveAs !== undefined) entries[selectedKey] = {
-      draft: draft !== null && saveAs !== undefined ? { ...draft, authoringStatus: saveAs } : draft,
-      dirtySlide: dirtySlide || saveAs !== undefined, dirtyRound, roundTitle,
-      roundId: selectedRound?.id, pendingCreate,
-    };
+    let entries = collectEntries(saveAs);
     for (const [key, entry] of Object.entries(entries)) {
       const persisted = entry.draft ? semantic.slideById.get(entry.draft.id) : undefined;
       if (entry.dirtySlide && entry.draft?.isQuestion && (entry.draft.authoringStatus !== 'draft' || questionIssues(entry.draft).some(issue => issue.code === 'ANSWER_YOUTUBE_INVALID'))
@@ -602,7 +605,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     } catch (saveError) {
       setSaveFailed(true); setError(safeErrorMessage(saveError)); return null;
     } finally { setSaving(false); }
-  }, [settings, can, dirtyQuiz, dirtyRound, dirtySlide, draft, driveEnabled, driveImports.entries.length, driveImports.queueSavedSlides, leaving, pendingCreate, quiz, editingDisabled, reload, roundTitle, selectedKey, selectedRound, semantic, setParked, setSaving]);
+  }, [settings, can, dirtyQuiz, collectEntries, driveEnabled, driveImports.entries.length, driveImports.queueSavedSlides, leaving, pendingCreate, quiz, editingDisabled, reload, selectedKey, semantic, setParked, setSaving]);
 
   useEffect(() => {
     const keyboardSave = (event: KeyboardEvent) => {
@@ -617,19 +620,12 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
 
   function discardDraft() {
     if (quiz === null) return;
-    setSettings(quizMetadata(quiz));
-    setDirtySlide(false);
-    setDirtyQuiz(false);
-    setDirtyRound(false);
-    setParked({});
+    resetWorkingCopy(quiz);
     setQuiz({ ...quiz });
     if (selectedKey === 'draft') {
       setDraft(null);
       setSelectedKey(draft?.roundId ? `round:${draft.roundId}` : 'quiz');
     }
-    setPendingCreate(null);
-    setSaveFailed(false);
-    setError(null);
   }
 
   async function discardAndReload() {
@@ -655,11 +651,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
   function select(key: string) {
     if (key === selectedKey || uploadPending.current || savePending.current) return;
     if (pendingCreate !== null && dirtySlide) { setPendingSelection(key); return; }
-    const entries = { ...parkedRef.current };
-    delete entries[selectedKey];
-    if (dirtySlide || dirtyRound) entries[selectedKey] = { draft, dirtySlide, dirtyRound, roundTitle,
-      roundId: selectedRound?.id, pendingCreate };
-    setParked(entries);
+    setParked(collectEntries());
     setSelectedKey(key);
     if (window.matchMedia('(max-width: 767px)').matches) setActivePanel('content');
   }
@@ -772,29 +764,21 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     });
   }
 
-  async function moveRoundInOutline(id: string, beforeId?: string): Promise<boolean> {
+  async function moveInOutline(kind: 'question' | 'round', id: string, beforeId?: string, roundId?: string): Promise<boolean> {
     if (quiz === null || editingDisabled || dirty || uploadPending.current || savePending.current) return false;
+    const key = `${kind === 'round' ? 'round' : 'slide'}:${id}`;
     setSaving(true); setError(null);
     try {
-      await moveOutlineRound(quiz, id, beforeId);
-      return await reload(`round:${id}`) !== null;
-    } catch (moveError) {
-      const refreshed = await reload(`round:${id}`);
-      setError('Přesun kola nebyl dokončen. ' + (refreshed === null ? 'Aktuální pořadí se nepodařilo načíst. Před dalším přesouváním obnovte stránku. ' : 'Zobrazené pořadí odpovídá uloženým změnám. ') + safeErrorMessage(moveError));
-      return false;
-    } finally { setSaving(false); }
-  }
-
-  async function moveInOutline(id: string, roundId: string | undefined, beforeId?: string): Promise<boolean> {
-    if (quiz === null || editingDisabled || dirty || uploadPending.current || savePending.current) return false;
-    setSaving(true); setError(null);
-    try {
-      await moveOutlineQuestion(quiz, id, roundId, beforeId);
-      return await reload(`slide:${id}`) !== null;
+      if (kind === 'round') await moveOutlineRound(quiz, id, beforeId);
+      else await moveOutlineQuestion(quiz, id, roundId, beforeId);
+      return await reload(key) !== null;
     } catch (moveError) {
       // Several revision-protected steps may have succeeded; read the actual order.
-      await reload(`slide:${id}`);
-      setError('Přesun nebyl dokončen. Některé kroky už mohou být uložené. ' + safeErrorMessage(moveError));
+      const refreshed = await reload(key);
+      const message = kind === 'round'
+        ? 'Přesun kola nebyl dokončen. ' + (refreshed === null ? 'Aktuální pořadí se nepodařilo načíst. Před dalším přesouváním obnovte stránku. ' : 'Zobrazené pořadí odpovídá uloženým změnám. ')
+        : 'Přesun nebyl dokončen. Některé kroky už mohou být uložené. ';
+      setError(message + safeErrorMessage(moveError));
       return false;
     } finally { setSaving(false); }
   }
@@ -861,6 +845,8 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
   const deletionDisabled = structuralDisabled || !can('quiz.delete');
   const deletionReason = readOnly || !can('quiz.delete') ? 'Smazání vyžaduje oprávnění upravovat a mazat obsah kvízu.' : structureRefreshPending ? 'Nejprve načtěte aktuální pořadí.' : dirty ? 'Nejprve uložte nebo zahoďte rozepsané změny.' : uploading ? 'Nejprve dokončete nahrávání média.' : saving ? 'Právě probíhá změna kvízu.' : undefined;
   const addRound = () => void mutate(current => createQuizRound(current.id, current.revision, `${buildSemanticQuizModel(current).rounds.length + 1}. kolo`), undefined, true);
+  const targetRounds = !isLocalQuestion && selectedRound && draft?.isQuestion
+    ? semantic.rounds.filter(round => round.id !== selectedRound.id && round.id !== 'roundless') : [];
   const navigationAsDraft = draft?.isQuestion === true && (draft.authoringStatus === 'draft' || hasSaveBlockingIssues(draft, semantic.slideById.get(draft.id), !can('quiz.answers.read')));
 
   return (
@@ -912,7 +898,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
           {!dirty && !saving && !saveFailed && lastSavedAt && <time className="working-copy-count" dateTime={lastSavedAt.toISOString()}>Vše uloženo v {lastSavedAt.toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' })}</time>}
           {dirty && <span className="working-copy-count">Rozpracované položky: {new Set([...Object.keys(parked), ...(dirtySlide || dirtyRound ? [selectedKey] : []), ...(dirtyQuiz ? ['quiz'] : [])]).size}</span>}
           <button type="button" className="primary-button" disabled={editingDisabled || saving || uploading || !dirty} onClick={() => void saveAll()}>Uložit vše</button>
-          <button type="button" ref={practiceButtonRef} className="secondary-button practice-button" disabled={dirty || saving || uploading || practiceSlides(quiz).length === 0} title={dirty ? 'Nejprve uložte rozepsané změny.' : undefined} onClick={() => setPracticing(true)}>Zkouška</button>
+          <button type="button" ref={practiceButtonRef} className="secondary-button practice-button" disabled={dirty || saving || uploading || !practiceAvailable} title={dirty ? 'Nejprve uložte rozepsané změny.' : undefined} onClick={() => setPracticing(true)}>Zkouška</button>
           <GuideLink chapter="obsah" topic="Uložení a zkouška" />
           <details className="editor-more-actions" ref={actionsMenuRef} onKeyDown={event => {
             if (event.key === 'Escape') { event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); }
@@ -969,8 +955,8 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
           disabled={structuralDisabled}
           creationDisabled={editingDisabled || saving || uploading}
           disabledReason={readOnly ? 'Máte oprávnění pouze ke čtení.' : structureRefreshPending ? 'Nejprve načtěte aktuální pořadí.' : uploading ? 'Nejdříve dokončete nahrávání média.' : saving ? 'Právě ukládám změny…' : 'Pro přesouvání nejprve uložte nebo zahoďte rozepsané změny.'}
-          onMove={moveInOutline}
-          onMoveRound={moveRoundInOutline}
+          onMove={(id, roundId, beforeId) => moveInOutline('question', id, beforeId, roundId)}
+          onMoveRound={(id, beforeId) => moveInOutline('round', id, beforeId)}
           onMoveSlide={moveAnnouncementInOutline}
           deleteDisabled={deletionDisabled}
           questionDeleteDisabled={deletionDisabled || quiz.slideCount <= 1}
@@ -1036,13 +1022,13 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
                   <button type="button" className="secondary-button" disabled={structuralDisabled || questionNumber === 1} onClick={() => void mutate((current) => reorderQuizQuestion(current.id, current.revision, draft.id, -1))}>Posunout nahoru</button>
                   <button type="button" className="secondary-button" disabled={structuralDisabled || questionNumber === selectedRound.questions.length} onClick={() => void mutate((current) => reorderQuizQuestion(current.id, current.revision, draft.id, 1))}>Posunout dolů</button>
                   <button type="button" className="secondary-button" disabled={structuralDisabled} onClick={() => void mutate((current) => duplicateQuizSlide(current.id, current.revision, draft.id))}>Duplikovat</button>
-                  {semantic.rounds.filter((round) => round.id !== selectedRound.id && round.id !== 'roundless').length > 0 && (
+                  {targetRounds.length > 0 && (
                     <label className="move-to-round">Přesunout do kola
                       <select aria-label="Přesunout do kola" disabled={structuralDisabled} defaultValue="" onChange={(event) => {
                         if (event.target.value !== '') void mutate((current) => moveQuizQuestionToRound(current.id, current.revision, draft.id, event.target.value));
                       }}>
                         <option value="" disabled>Vyberte…</option>
-                        {semantic.rounds.filter((round) => round.id !== selectedRound.id && round.id !== 'roundless').map((round) => <option key={round.id} value={round.id}>{round.position}. kolo – {round.title}</option>)}
+                        {targetRounds.map((round) => <option key={round.id} value={round.id}>{round.position}. kolo – {round.title}</option>)}
                       </select>
                     </label>
                   )}
