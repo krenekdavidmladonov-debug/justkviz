@@ -1,3 +1,4 @@
+import { isObject } from '../request-fields.js';
 import { QuizEditorError } from './errors.js';
 import type { StoredEditorSlide } from './model.js';
 
@@ -14,10 +15,6 @@ export interface AppliedPreflightRepair {
 const choiceKinds = new Set(['question', 'text', 'classic']);
 const videoKinds = new Set(['video', 'youtube']);
 const maximumClipSeconds = 86_400;
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && !Array.isArray(value) && typeof value === 'object';
-}
 
 function assertExactKeys(data: Record<string, unknown>, expected: readonly string[]): void {
   const expectedKeys = new Set(expected);

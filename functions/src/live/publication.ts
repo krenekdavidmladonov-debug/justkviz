@@ -1,3 +1,4 @@
+import { isObject } from '../request-fields.js';
 import { LiveSessionError } from './errors.js';
 import { answerYoutubeMatchesPublicMedia, mapEditorSlide, parseQuizAsset, originalYoutubeSource, resolveLegacySlideAppearance, resolveSlideDesign, normalizeResultTemplates, canHideInfoSlide, type ResultTemplate } from '@filmovy-kviz/quiz-domain';
 import type {
@@ -17,10 +18,6 @@ export function publicResultTemplate(snapshot: Record<string, unknown>, kind: 'i
   const template = normalizeResultTemplates(snapshot.resultTemplates)[kind];
   const design = resolveSlideDesign(snapshot.defaultDesign, undefined, template?.design);
   return { ...(template?.title === undefined ? {} : { title: template.title }), ...(template?.subtitle === undefined ? {} : { subtitle: template.subtitle }), ...(Object.keys(design).length ? { design } : {}) };
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && !Array.isArray(value) && typeof value === 'object';
 }
 
 function publicText(value: unknown): string | undefined {

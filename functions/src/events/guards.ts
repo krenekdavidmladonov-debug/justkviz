@@ -2,7 +2,7 @@ import { eventDisposition, eventOperational, hasPermission, type Membership } fr
 import { HttpsError } from 'firebase-functions/v2/https';
 export function assertEventOperational(event: Record<string, unknown> | undefined): asserts event is Record<string, unknown> {
   if (!event) throw new HttpsError('not-found', 'Akce není dostupná.');
-  if (!event || !eventOperational(event)) throw new HttpsError('failed-precondition', 'Akce je uzavřená, v archivu nebo v koši. Provozní změny nejsou povolené.');
+  if (!eventOperational(event)) throw new HttpsError('failed-precondition', 'Akce je uzavřená, v archivu nebo v koši. Provozní změny nejsou povolené.');
 }
 /** A completed active event may only be hidden; this never reopens its operations. */
 export function isCompletedEventHide(event: Record<string, unknown>, request: unknown): boolean {

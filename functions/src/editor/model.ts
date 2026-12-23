@@ -1,3 +1,4 @@
+import { isObject } from '../request-fields.js';
 import { parseAnswerYoutubeClip, answerYoutubeMatchesPublicMedia, validateQuestion, mapEditorSlide, directMediaKind, youtubeVideoId, parseQuizAsset, mergeStoredDesign, canHideInfoSlide, type ResultTemplates } from '@filmovy-kviz/quiz-domain';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -21,10 +22,6 @@ const questionKinds = new Set<EditorSlideKind>([
   'audio', 'music', 'video', 'youtube', 'pl', 'legacy',
 ]);
 const roundKinds = new Set<EditorSlideKind>(['round', 'roundheader', 'round-header', 'section']);
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && !Array.isArray(value) && typeof value === 'object';
-}
 
 export function quizRevision(data: Record<string, unknown>): number {
   const value = data.revision;

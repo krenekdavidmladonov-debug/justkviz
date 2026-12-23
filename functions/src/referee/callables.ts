@@ -32,7 +32,6 @@ function label(data: Record<string, unknown>): string { const value = data.label
 async function eventIn(transaction: Transaction, eventId: string) {
   const event = (await transaction.get(db().doc('events/' + eventId))).data();
   assertEventOperational(event);
-  if (['archived', 'cancelled', 'completed'].includes(event.lifecycleStatus as string)) throw new HttpsError('failed-precondition', 'Event is unavailable.');
   return event;
 }
 function metadata(accessId: string, data: Record<string, unknown>) { return { accessId, label: String(data.label), expiresAt: (data.expiresAt as Timestamp).toDate().toISOString(), version: data.version as number,
