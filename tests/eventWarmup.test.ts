@@ -10,6 +10,24 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fixture.fetch);
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+test('opening referee scoring prepares writes once without sending credentials or delaying reads', async () => {
+  const { readReferee, writeRefereeRound } = await import('../apps/web/src/features/referee/api');
+  fixture.invoke.mockResolvedValueOnce({ data: {} }).mockRejectedValueOnce(new Error('offline'))
+    .mockImplementationOnce(() => new Promise(() => {}));
+  const credential = { eventId: 'event', accessId: 'access', key: 'synthetic' };
+  const initial = readReferee(credential);
+  expect(fixture.invoke).toHaveBeenCalledTimes(4);
+  await initial;
+  await readReferee(credential, 'cursor');
+  await readReferee(credential);
+  const pings = fixture.invoke.mock.calls.filter(([name]) => name === 'saveRefereeScore');
+  expect(pings.map(([, data]) => data)).toEqual([{ warmup: true }, { warmup: true }, { warmup: true }]);
+  const score = { eventId: 'event', roundId: 'round', snapshotId: 'snapshot', requestId: 'write', scores: [] };
+  fixture.invoke.mockResolvedValueOnce({ data: { saved: true } });
+  await expect(writeRefereeRound(credential, score)).resolves.toEqual({ saved: true });
+  expect(fixture.invoke).toHaveBeenLastCalledWith('saveRefereeScore', { credential, score }, undefined);
+});
+
 test('prepares saving and projection once each without sending a mutation or a slide', async () => {
   const { warmSlideActionOnce } = await import('../apps/web/src/features/events/eventWarmup');
   for (let i = 0; i < 2; i++) {

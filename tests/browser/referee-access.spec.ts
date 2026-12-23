@@ -112,7 +112,8 @@ test('organizer issues private QR, referee scores, corrections survive and revoc
     await expect(referee.locator('.round-score-entry label')).toHaveText([/^Referee team/u, /^Second referee team/u]);
     await points.fill('2,5'); await otherPoints.fill('0');
     await expect(row.getByText('Víc bodů než otázek v kole (1) – opravdu?', { exact: true })).toBeVisible();
-    const savedResponse = referee.waitForResponse(response => response.url().endsWith('/saveRefereeScore') && response.request().method() === 'POST');
+    const savedResponse = referee.waitForResponse(response => response.url().endsWith('/saveRefereeScore')
+      && response.request().method() === 'POST' && !!(response.request().postDataJSON() as { data: { score?: unknown } }).data.score);
     referee.once('dialog', dialog => dialog.accept());
     await save.click(); const saved = await (await savedResponse).json() as { result: { scores: unknown[] } };
     expect(saved.result.scores).toHaveLength(2); await expect(referee.getByText('Body kola jsou uložené. Potvrzeno serverem.')).toBeVisible();

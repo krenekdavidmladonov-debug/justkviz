@@ -182,6 +182,7 @@ export const readRefereeHistory = onCall(options, async request => {
   });
 });
 export const saveRefereeScore = onCall(options, async request => {
+  if (isWarmupPing(request.data)) return warmupResponse();
   const data = record(request.data), c = credential(data.credential); await throttle(request);
   const batch = isObject(data.score) && 'scores' in data.score;
   if (batch && Object.keys(data).some(key => !['credential', 'score'].includes(key))) throw new HttpsError('invalid-argument', 'Unsupported round request.');

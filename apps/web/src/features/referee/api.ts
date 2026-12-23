@@ -8,6 +8,15 @@ export interface RefereeEvent { eventId: string; title: string; label: string; e
 export type RefereeChanges = Partial<Omit<RefereeEvent, 'scores' | 'sync' | 'cursor'>> & { sync: 'delta' | 'unchanged'; cursor: string; scores: RefereeEvent['scores'] };
 export type RefereeRead = RefereeEvent | RefereeChanges;
 export async function refereeCall<T>(name: string, data: unknown): Promise<T> { return (await httpsCallable<unknown, T>(getFirebaseServices().functions, name)(data)).data; }
-export const readReferee = (c: Credential, cursor?: string) => refereeCall<RefereeRead>('readRefereeEvent', { ...c, sync: true, ...(cursor === undefined ? {} : { cursor }) });
+let prepared = false;
+export function readReferee(c: Credential, cursor?: string) {
+  const view = refereeCall<RefereeRead>('readRefereeEvent', { ...c, sync: true, ...(cursor === undefined ? {} : { cursor }) });
+  if (!prepared) {
+    prepared = true;
+    // Prepare concurrent writes alongside the initial read, without blocking either operation.
+    void Promise.allSettled(Array.from({ length: 3 }, () => refereeCall('saveRefereeScore', { warmup: true })));
+  }
+  return view;
+}
 export const writeRefereeRound = (c: Credential, score: RoundScoreRequest) => refereeCall<RoundScoreResponse>('saveRefereeScore', { credential: c, score });
 export const historyReferee = (c: Credential, teamId: string, roundId: string) => refereeCall<ScoreHistory[]>('readRefereeHistory', { ...c, teamId, roundId });

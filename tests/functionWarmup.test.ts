@@ -15,10 +15,10 @@ const scoring = await import('../functions/src/scoring/callables');
 const referee = await import('../functions/src/referee/callables');
 const { securedOnCall } = await import('../functions/src/access/authorization');
 const { generatePrintArtifact } = await import('../functions/src/print/endpoint');
-const targets = [leaderboard.createEventLiveSession, leaderboard.previewInterimResults, live.revealAnswer, scoring.saveEventScore, referee.readRefereeEvent];
+const targets = [leaderboard.createEventLiveSession, leaderboard.previewInterimResults, live.revealAnswer, scoring.saveEventScore, referee.readRefereeEvent, referee.saveRefereeScore];
 beforeEach(() => { io.mockClear(); });
 
-test('all five real callable handlers return only the constant ping without identity or data IO', async () => {
+test('all warmup handlers return only the constant ping without identity or data IO', async () => {
   for (const target of targets) {
     await expect(target.run({ data: { warmup: true } } as Parameters<typeof target.run>[0])).resolves.toEqual({ warmup: true });
     expect(target.__endpoint.minInstances).not.toBeTypeOf('number');
