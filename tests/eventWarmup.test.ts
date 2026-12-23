@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 const fixture = vi.hoisted(() => ({ invoke: vi.fn<(name: string, data: unknown, options: unknown) => Promise<{ data: unknown }>>(), fetch: vi.fn<typeof fetch>() }));
 vi.mock('firebase/functions', () => ({ httpsCallable: (_functions: unknown, name: string, options: unknown) => (data: unknown) => fixture.invoke(name, data, options) }));
+vi.mock('../apps/web/src/services/firebase/functions', () => ({ getFirebaseFunctions: () => ({}) }));
 vi.mock('../apps/web/src/services/firebase/client', () => ({ getFirebaseServices: () => ({ functions: {} }) }));
 vi.mock('../apps/web/src/services/firebase/app', () => ({ getFirebaseAppContext: () => ({ config: { useEmulators: true, options: { projectId: 'demo-justkviz-warmup' } } }) }));
 beforeEach(() => {
@@ -9,19 +10,21 @@ beforeEach(() => {
   fixture.fetch.mockReset().mockImplementation(() => Promise.resolve(new Response('{"warmup":true}', { status: 200 })));
   vi.stubGlobal('fetch', fixture.fetch);
 });
-afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
-test('opening referee scoring prepares writes once without sending credentials or delaying reads', async () => {
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+test.each([['ready', 1], ['pending', 3], ['failed', 1]] as const)('referee preparation stays optional when the first ping is %s', async (state, count) => {
+  vi.useFakeTimers();
   const { readReferee, writeRefereeRound } = await import('../apps/web/src/features/referee/api');
-  fixture.invoke.mockResolvedValueOnce({ data: {} }).mockRejectedValueOnce(new Error('offline'))
-    .mockImplementationOnce(() => new Promise(() => {}));
   const credential = { eventId: 'event', accessId: 'access', key: 'synthetic' };
-  const initial = readReferee(credential);
-  expect(fixture.invoke).toHaveBeenCalledTimes(4);
-  await initial;
-  await readReferee(credential, 'cursor');
+  fixture.invoke.mockImplementation(name => name !== 'saveRefereeScore' || state === 'ready' ? Promise.resolve({ data: {} })
+    : state === 'pending' ? new Promise<never>(() => {}) : Promise.reject(new Error('offline')));
   await readReferee(credential);
+  await readReferee(credential, 'cursor');
+  await vi.advanceTimersByTimeAsync(499);
+  expect(fixture.invoke.mock.calls.map(([name]) => name)).toEqual(['readRefereeEvent', 'saveRefereeScore', 'readRefereeEvent']);
+  await vi.advanceTimersByTimeAsync(1);
   const pings = fixture.invoke.mock.calls.filter(([name]) => name === 'saveRefereeScore');
-  expect(pings.map(([, data]) => data)).toEqual([{ warmup: true }, { warmup: true }, { warmup: true }]);
+  expect(pings).toHaveLength(count);
+  for (const [, data] of pings) expect(data).toEqual({ warmup: true });
   const score = { eventId: 'event', roundId: 'round', snapshotId: 'snapshot', requestId: 'write', scores: [] };
   fixture.invoke.mockResolvedValueOnce({ data: { saved: true } });
   await expect(writeRefereeRound(credential, score)).resolves.toEqual({ saved: true });
