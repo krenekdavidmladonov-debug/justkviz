@@ -2,7 +2,7 @@ import { GuideLink } from '../../ui/GuideLink';
 import { useEffect, useRef, useState } from 'react';
 import { getFirebaseAppContext } from '../../services/firebase/app';
 import { refereeCall, type Access } from './api';
-import { refereeQr, refereeUrl } from './sharing';
+import { refereeQr, refereeUrl } from '../events/registrationSharing';
 export function defaultRefereeExpiry(startsAt?: Date, timeZone = 'Europe/Prague', now = Date.now()): Date {
   if (startsAt && Number.isFinite(startsAt.getTime())) {
     try {

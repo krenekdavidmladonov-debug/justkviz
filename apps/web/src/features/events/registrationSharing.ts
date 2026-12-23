@@ -1,4 +1,5 @@
 import QRCode from 'qrcode';
+import type { Credential } from '../referee/api';
 import type { EventRecord } from './types';
 import { registrationPresentation } from './eventPresentation';
 import { publicAppOrigin, type PublicAppConfig } from '../../services/publicAppOrigin';
@@ -19,6 +20,12 @@ export function registrationSharingState(event: EventRecord, now = Date.now()) {
 }
 
 export const registrationQrOptions = { margin: 4, scale: 8, errorCorrectionLevel: 'M' as const, color: { dark: '#000000ff', light: '#ffffffff' } };
+export function refereeUrl(credential: Credential, config: PublicAppConfig, origin: string) {
+  if (!/^[A-Za-z0-9_-]{1,150}$/u.test(credential.accessId) || !/^[A-Za-z0-9_-]{43}$/u.test(credential.key)) throw new Error('Neplatný přístup.');
+  const base = new URL(publicRegistrationUrl(credential.eventId, config, origin));
+  return base.origin + '/referee/' + credential.eventId + '#access=' + credential.accessId + '&key=' + credential.key;
+}
+export const refereeQr = (url: string) => QRCode.toDataURL(url, registrationQrOptions);
 export async function registrationQr(url: string) {
   const [png, svg] = await Promise.all([QRCode.toDataURL(url, registrationQrOptions), QRCode.toString(url, { ...registrationQrOptions, type: 'svg' })]);
   return { png, svg: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg) };

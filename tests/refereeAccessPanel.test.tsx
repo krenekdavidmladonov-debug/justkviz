@@ -4,11 +4,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { defaultRefereeExpiry, RefereeAccessPanel } from '../apps/web/src/features/referee/RefereeAccessPanel';
 import { refereeCall } from '../apps/web/src/features/referee/api';
-import { refereeQr, refereeUrl } from '../apps/web/src/features/referee/sharing';
+import { refereeQr, refereeUrl } from '../apps/web/src/features/events/registrationSharing';
 
 vi.mock('../apps/web/src/services/firebase/app', () => ({ getFirebaseAppContext: () => ({ config: { options: { projectId: 'demo-filmovy-kviz-v2' }, useEmulators: true } }) }));
 vi.mock('../apps/web/src/features/referee/api', () => ({ refereeCall: vi.fn() }));
-vi.mock('../apps/web/src/features/referee/sharing', () => ({ refereeUrl: vi.fn(), refereeQr: vi.fn() }));
+vi.mock('../apps/web/src/features/events/registrationSharing', () => ({ refereeUrl: vi.fn(), refereeQr: vi.fn() }));
 
 let host: HTMLDivElement, root: Root;
 const privateUrl = 'http://localhost/referee/event#access=synthetic&key=synthetic';

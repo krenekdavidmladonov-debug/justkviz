@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { loadHistory, saveRoundScores, type RoundScoreRequest, type RoundScoreResponse } from './api';
+import type { loadHistory, RoundScoreRequest, RoundScoreResponse } from './api';
 import { emptyScore, parseRoundPoints, pointsText, scoreLabel, type Score, type ScoreHistory } from './model';
 
 type Draft = { text: string; reason: string; clear: boolean; base: Score; teamName: string };
@@ -8,7 +8,7 @@ interface Props {
   teams: { id: string; name: string; accepted?: boolean }[]; scores: Record<string, Score>; disabled: boolean;
   preserveRemovedDrafts?: boolean;
   onDirty: (dirty: boolean) => void; onPending: (pending: boolean) => void;
-  transport?: { local?: boolean; save: (request: RoundScoreRequest) => Promise<RoundScoreResponse>; history: typeof loadHistory };
+  transport: { local?: boolean; save: (request: RoundScoreRequest) => Promise<RoundScoreResponse>; history: typeof loadHistory };
 }
 function draftPoints(draft: Draft) {
   if (draft.clear) return { halfPoints: null };
@@ -97,12 +97,12 @@ export function RoundScoreForm({ eventId, snapshotId, scoringEpoch, roundId, rou
     } catch (issue) { setError((issue as Error).message); return; }
     retry.current = request; busy.current = true; setPending(true); onPending(true); setError(''); setNotice('');
     try {
-      const response = await (transport?.save ?? saveRoundScores)(request);
+      const response = await transport.save(request);
       setConfirmed(old => ({ ...old, ...Object.fromEntries(response.scores.map(score => [score.teamId, score])) }));
       retry.current = null;
       setDrafts(current => preserveRemovedDrafts ? Object.fromEntries(Object.entries(current).filter(([id]) => !accepted.has(id))) : {});
       setConflicts({}); setHistories({});
-      setNotice(transport?.local ? 'Body kola jsou potvrzené.' : 'Body kola jsou uložené. Potvrzeno serverem.');
+      setNotice(transport.local ? 'Body kola jsou potvrzené.' : 'Body kola jsou uložené. Potvrzeno serverem.');
     } catch (issue) {
       const failure = issue as { code?: string; details?: RoundScoreResponse };
       if (failure.code === 'functions/aborted') {
@@ -114,7 +114,7 @@ export function RoundScoreForm({ eventId, snapshotId, scoringEpoch, roundId, rou
   }
   async function history(teamId: string) {
     if (histories[teamId]) { setHistories(old => { const next = { ...old }; delete next[teamId]; return next; }); return; }
-    try { const rows = await (transport?.history ?? loadHistory)(eventId, teamId, roundId); setHistories(old => ({ ...old, [teamId]: rows })); }
+    try { const rows = await transport.history(eventId, teamId, roundId); setHistories(old => ({ ...old, [teamId]: rows })); }
     catch { setError('Historii se nepodařilo načíst.'); }
   }
   const rows = roster.map(team => ({ team, score: current(team.id) }));
