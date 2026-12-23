@@ -6,8 +6,9 @@ const firestoreMocks = vi.hoisted(() => ({
 }));
 const functionMocks = vi.hoisted(() => ({ callable: vi.fn(), invoke: vi.fn(), functions: { kind: 'mock-functions' } }));
 
-vi.mock('firebase/firestore', () => firestoreMocks);
+vi.mock('firebase/firestore', async original => ({ ...firestoreMocks, Timestamp: (await original<typeof import('firebase/firestore')>()).Timestamp }));
 vi.mock('firebase/functions', () => ({ httpsCallable: functionMocks.callable }));
+vi.mock('../apps/web/src/services/firebase/functions', () => ({ getFirebaseFunctions: () => functionMocks.functions }));
 vi.mock('../apps/web/src/services/firebase/client', () => ({ getFirebaseServices: () => ({ functions: functionMocks.functions }) }));
 vi.mock('../apps/web/src/services/firebase/firestore', () => ({
   getFirebaseFirestore: () => ({ kind: 'mock-firestore' }),

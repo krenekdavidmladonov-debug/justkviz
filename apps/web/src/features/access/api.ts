@@ -1,21 +1,20 @@
 import { clearPreflightImageObservations } from '../preflight/imageObservations';
-import { Timestamp } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
-import { getFirebaseServices } from '../../services/firebase/client';
+import { getFirebaseFunctions } from '../../services/firebase/functions';
 import { quizMediaBlobCache } from '../media/mediaBlobCache';
 
 let epoch = 0;
 const stops = new Set<() => void>();
 export function invalidatePrivateAccess() { epoch++; quizMediaBlobCache.clear(); clearPreflightImageObservations(); stops.forEach(stop => stop()); stops.clear(); }
-function decode(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(decode);
+function decode(value: unknown, Timestamp: typeof import('firebase/firestore').Timestamp): unknown {
+  if (Array.isArray(value)) return value.map(item => decode(item, Timestamp));
   if (value && typeof value === 'object') {
     const record = value as Record<string, unknown>;
     if (typeof record.$timestamp === 'number' && Object.keys(record).length === 1) return Timestamp.fromMillis(record.$timestamp);
     const decoded = { ...record };
     for (const key of Object.keys(record)) {
       const field = record[key];
-      if (field && typeof field === 'object') decoded[key] = decode(field);
+      if (field && typeof field === 'object') decoded[key] = decode(field, Timestamp);
     }
     return decoded;
   }
@@ -24,9 +23,11 @@ function decode(value: unknown): unknown {
 export async function accessCall<T>(name: string, data: Record<string, unknown> = {}): Promise<T> {
   const current = epoch;
   try {
-    const result = await httpsCallable<Record<string, unknown>, T>(getFirebaseServices().functions, name)(data);
+    const [result, { Timestamp }] = await Promise.all([
+      httpsCallable<Record<string, unknown>, T>(getFirebaseFunctions(), name)(data), import('firebase/firestore'),
+    ]);
     if (current !== epoch) throw new Error('Přihlášení nebo oprávnění se změnilo.');
-    return decode(result.data) as T;
+    return decode(result.data, Timestamp) as T;
   } catch (failure) {
     const code = failure && typeof failure === 'object' && 'code' in failure && typeof failure.code === 'string' ? failure.code : 'unknown';
     if (failure instanceof Error) {

@@ -5,7 +5,7 @@ import { accessCall, invalidatePrivateAccess, watchPrivate } from '../apps/web/s
 
 const sdk = vi.hoisted(() => ({ invoke: vi.fn(), clear: vi.fn() }));
 vi.mock('firebase/functions', () => ({ httpsCallable: () => sdk.invoke }));
-vi.mock('../apps/web/src/services/firebase/client', () => ({ getFirebaseServices: () => ({ functions: {} }) }));
+vi.mock('../apps/web/src/services/firebase/functions', () => ({ getFirebaseFunctions: () => ({}) }));
 vi.mock('../apps/web/src/features/media/mediaBlobCache', () => ({ quizMediaBlobCache: { clear: sdk.clear } }));
 beforeEach(() => { invalidatePrivateAccess(); sdk.invoke.mockReset(); sdk.clear.mockClear(); });
 
