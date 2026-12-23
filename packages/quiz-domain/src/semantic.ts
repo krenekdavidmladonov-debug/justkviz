@@ -98,27 +98,27 @@ export function questionRoundAtGap(roundIds: readonly (string | undefined)[], in
 }
 
 export function buildSemanticQuizModel(quiz: EditorQuiz): SemanticQuizModel {
-  const slideById = new Map(quiz.slides.map((slide) => [slide.id, slide]));
+  const slideById = new Map<string, EditorSlide>();
+  const outsideRounds: EditorSlide[] = [];
   const grouped = new Map<string, EditorSlide[]>();
   const roundlessQuestions: EditorSlide[] = [];
   for (const slide of quiz.slides) {
+    slideById.set(slide.id, slide);
     if (slide.roundId !== undefined) {
       const group = grouped.get(slide.roundId) ?? [];
       group.push(slide);
       grouped.set(slide.roundId, group);
-    } else if (slide.isQuestion) {
-      roundlessQuestions.push(slide);
-    }
+    } else if (slide.isQuestion) roundlessQuestions.push(slide);
+    else outsideRounds.push(slide);
   }
   if (roundlessQuestions.length > 0) grouped.set('roundless', roundlessQuestions);
 
   const questionBySlideId = new Map<string, SemanticQuestion>();
   const rounds = [...grouped.entries()]
     .sort((left, right) => left[1][0]!.position - right[1][0]!.position)
-    .map(([id, sourceSlides], index): SemanticRound => {
-      const slides = [...sourceSlides].sort((left, right) => left.position - right.position);
-      const questionSlides = slides.filter((slide) => slide.isQuestion);
-      const questions = questionSlides.map((slide, questionIndex): SemanticQuestion => {
+    .map(([id, slides], index): SemanticRound => {
+      slides.sort((left, right) => left.position - right.position);
+      const questions = slides.filter(slide => slide.isQuestion).map((slide, questionIndex): SemanticQuestion => {
         const question = { slide, number: questionIndex + 1, type: semanticQuestionType(slide) };
         questionBySlideId.set(slide.id, question);
         return question;
@@ -141,17 +141,16 @@ export function buildSemanticQuizModel(quiz: EditorQuiz): SemanticQuizModel {
       };
     });
 
-  const outsideRounds = quiz.slides.filter((slide) => slide.roundId === undefined && !slide.isQuestion);
   const first = (kind: string) => outsideRounds.find((slide) => slide.kind === kind);
-  const thankYou = first('thank-you');
-  const used = new Set([first('intro')?.id, first('agenda')?.id, first('rules')?.id, thankYou?.id]);
+  const opening = first('intro'), agenda = first('agenda'), rules = first('rules'), thankYou = first('thank-you');
+  const used = new Set([opening?.id, agenda?.id, rules?.id, thankYou?.id]);
   const closing = outsideRounds.filter((slide) => slide.kind === 'end');
   closing.forEach((slide) => used.add(slide.id));
   return {
     introduction: [
-      { key: 'opening', label: 'Úvodní obrazovka', slide: first('intro'), generated: first('intro') === undefined },
-      { key: 'agenda', label: 'Harmonogram', slide: first('agenda'), generated: true },
-      { key: 'rules', label: 'Pravidla', slide: first('rules'), generated: first('rules') === undefined },
+      { key: 'opening', label: 'Úvodní obrazovka', slide: opening, generated: opening === undefined },
+      { key: 'agenda', label: 'Harmonogram', slide: agenda, generated: true },
+      { key: 'rules', label: 'Pravidla', slide: rules, generated: rules === undefined },
     ],
     rounds,
     ...(thankYou ? { thankYou } : {}),
