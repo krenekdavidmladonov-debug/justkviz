@@ -15,7 +15,7 @@ interface Props {
   readonly projectorOpened: boolean;
 }
 
-function BackupControl({ scope, state, projectorOpened }: {
+function LegacyMediaBackupControl({ scope, state, projectorOpened }: {
   readonly scope: LocalMediaOperatorScope;
   readonly state: PublicLiveState | null;
   readonly projectorOpened: boolean;
@@ -87,16 +87,13 @@ function BackupControl({ scope, state, projectorOpened }: {
 }
 
 export function LocalMediaBackupControl(props: Props) {
-  const legacy=new URLSearchParams(useLocation().search).get('backupPilot')==='1';
-  return legacy?<LegacyMediaBackupControl {...props}/>:<LocalImageBackupControl {...props}/>;
-}
-function LegacyMediaBackupControl(props: Props) {
+  const Control = new URLSearchParams(useLocation().search).get('backupPilot') === '1' ? LegacyMediaBackupControl : LocalImageBackupControl;
   const { currentUser, membership, can } = useAuth();
   const eventId = props.session.eventId, snapshotId = props.session.snapshotId, actorId = currentUser?.uid;
   const scope = useMemo<LocalMediaOperatorScope | undefined>(() => eventId && snapshotId && actorId
     ? { eventId, snapshotId, actorId } : undefined, [eventId, snapshotId, actorId]);
   if (!scope || !currentUser || !can('event.read') || !can('event.export')) return null;
-  return <BackupControl key={`${props.session.sessionId}:${props.session.snapshotId}:${currentUser.uid}:${membership?.version}`}
+  return <Control key={`${props.session.sessionId}:${props.session.snapshotId}:${currentUser.uid}:${membership?.version}`}
     scope={scope}
     state={props.state} projectorOpened={props.projectorOpened} />;
 }

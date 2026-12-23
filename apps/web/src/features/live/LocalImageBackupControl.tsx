@@ -1,17 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useAuth } from '../../auth/AuthProvider';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { openImageBackup, type LoadedImageBackup } from '../events/localImageBackup';
 import { localMediaBackupSupported, type LocalMediaOperatorScope } from './localMediaBackupAuthority';
 import { managedProjectorWindow } from './projectorWindow';
 import { serveLocalImages } from './localImageRelay';
-import type { LiveControlState, PublicLiveState } from './types';
+import type { PublicLiveState } from './types';
 import { Link, useLocation } from 'react-router-dom';
-interface Props {
-    readonly session: LiveControlState;
-    readonly state: PublicLiveState | null;
-    readonly projectorOpened: boolean;
-}
-function Control({ scope, state, projectorOpened }: {
+
+export function LocalImageBackupControl({ scope, state, projectorOpened }: {
     scope: LocalMediaOperatorScope;
     state: PublicLiveState | null;
     projectorOpened: boolean;
@@ -98,12 +93,4 @@ function Control({ scope, state, projectorOpened }: {
         }}/></label><p>Síť má přednost. Místní kopie čeká 1,5 sekundy a po celou dobu vyžaduje aktuální připojení a oprávnění.</p>
     <p><Link to={legacyUrl}>Otevřít starší jednoobrázkovou zálohu</Link></p>
   </section>;
-}
-export function LocalImageBackupControl(props: Props) {
-    const { currentUser, membership, can } = useAuth();
-    const eventId = props.session.eventId, snapshotId = props.session.snapshotId, actorId = currentUser?.uid;
-    const scope = useMemo<LocalMediaOperatorScope | undefined>(() => eventId && snapshotId && actorId ? { eventId, snapshotId, actorId } : undefined, [eventId, snapshotId, actorId]);
-    if (!scope || !can('event.read') || !can('event.export'))
-        return null;
-    return <Control key={`${props.session.sessionId}:${snapshotId}:${actorId}:${membership?.version}`} scope={scope} state={props.state} projectorOpened={props.projectorOpened}/>;
 }
