@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useBlocker, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import { Brand } from '../../ui/Brand';
+import { useScoreNavigation } from '../../features/scoring/useScoreNavigation';
 import { RoundScoreForm } from '../../features/scoring/RoundScoreForm';
 import { consumeRefereeAccess, forgetReferee, rememberReferee, refereeAccessMessages, refereeAccessReason } from '../../features/referee/sharing';
 import { readReferee, writeRefereeRound, historyReferee, type RefereeEvent } from '../../features/referee/api';
@@ -29,15 +30,19 @@ function RefereeEventPage({ eventId }: { readonly eventId: string }) {
   const [error, setError] = useState('');
   const [connected, setConnected] = useState(() => navigator.onLine);
   const [verifiedAt, setVerifiedAt] = useState<Date | null>(null);
-  const writeVersion = useRef(0), pendingWrite = useRef(false);
-  const [pending, setPending] = useState(false), [hasDirty, setDirty] = useState(false);
+  const writeVersion = useRef(0);
+  const { hasDirty, setDirty, pending, pendingWrite, onPending: markPending, confirmRoundChange } =
+    useScoreNavigation('Máte neuložené body. Odejít a zahodit změny?');
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  const blocker = useBlocker(hasDirty || pending);
-  const onPending = useCallback((value: boolean) => { if (mounted.current) { pendingWrite.current = value; setPending(value); if (!value) refresh.current(); } }, []);
+  const onPending = useCallback((value: boolean) => {
+    if (!mounted.current) return;
+    markPending(value);
+    if (!value) refresh.current();
+  }, [markPending]);
   const failure = useCallback((issue: unknown) => {
     // A late failure must not erase a newly acquired credential after A → B → A.
     if (!mounted.current) return;
@@ -107,17 +112,6 @@ function RefereeEventPage({ eventId }: { readonly eventId: string }) {
       document.removeEventListener('visibilitychange', visibility);
     };
   }, [credential, blocked, connected, failure]);
-  useEffect(() => {
-    if (!hasDirty && !pending) return;
-    const guard = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
-    window.addEventListener('beforeunload', guard);
-    return () => window.removeEventListener('beforeunload', guard);
-  }, [hasDirty, pending]);
-  useEffect(() => {
-    if (blocker.state !== 'blocked') return;
-    if (!pendingWrite.current && window.confirm('Máte neuložené body. Odejít a zahodit změny?')) blocker.proceed();
-    else blocker.reset();
-  }, [blocker]);
   const transport = useMemo(() => ({
     save: async (request: Parameters<typeof writeRefereeRound>[1]) => {
       try {
@@ -154,8 +148,7 @@ function RefereeEventPage({ eventId }: { readonly eventId: string }) {
     {!data && !blocked && !error && <p>Ověřuji přístup…</p>}
     {data && <section className="referee-workspace">
       <label className="form-field"><span>Kolo</span><select aria-label="Kolo" value={roundId} disabled={!editable || pending} onChange={event => {
-        if (pendingWrite.current || (hasDirty && !window.confirm('Změnit kolo a zahodit neuložené body?'))) return;
-        setDirty(false); setRoundId(event.target.value);
+        if (confirmRoundChange()) setRoundId(event.target.value);
       }}>{data.rounds.map((round, index) => <option key={round.id} value={round.id}>{index + 1}. {round.title}</option>)}</select></label>
       {data.teams.length === 0 && <p role="status">Na soupisce zatím nejsou žádné týmy.</p>}
       {roundId && (data.teams.length > 0 || hasDirty || pending) && <RefereeScoreForm preserveRemovedDrafts key={JSON.stringify([data.snapshotId, roundId])} eventId={eventId} snapshotId={data.snapshotId} scoringEpoch={data.scoringEpoch} roundId={roundId}
