@@ -12,7 +12,7 @@ import type { LiveControlState } from '../live/types';
 import { OfflineMediaContext } from '../media/OfflineMediaContext';
 import { finale, privateSlides, project, selected, standings, type Archive } from './portableModel';
 import { localFiles, openScreen, resolver, type Playback } from './portableScreen';
-import { exportSheet, PortableScores, restore } from './PortableScores';
+import { exportSheet, PortableScores, restore, sheetKey } from './PortableScores';
 import '../live/show-control.css';
 
 const version = () => (crypto.randomUUID() + crypto.randomUUID()).replaceAll('-', '');
@@ -27,6 +27,13 @@ export function PortableApp({ data }: { data: Archive }) {
     mediaGeneration: 0, introGeneration: 1, revision: 0,
   }));
   const [sheet, setSheet] = useState(() => restore(data));
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key === sheetKey(data) && event.newValue) setSheet(old => restore(data, old));
+    };
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
+  }, [data]);
   const results = useMemo(() => standings(data, sheet.entries), [data, sheet]);
   const [rows, setRows] = useState<PublicResultRow[]>([]);
   const previous = useRef<Record<string, number> | undefined>(undefined);
