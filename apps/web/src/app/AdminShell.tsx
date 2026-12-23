@@ -50,6 +50,13 @@ export function AdminShell() {
 
   const accountLabel = membership ? roleLabels[membership.role] : 'Uživatel';
   const environmentTitle = `Projekt V2: ${import.meta.env.VITE_FIREBASE_PROJECT_ID}`;
+  const account = <>
+    <span>{accountLabel}</span>
+    <strong>{currentUser?.email}</strong>
+    <button type="button" className="quiet-button" onClick={() => void handleSignOut()} disabled={pending}>
+      {pending ? 'Odhlašuji…' : 'Odhlásit se'}
+    </button>
+  </>;
 
   return (
     <div className="admin-shell" data-area={area}>
@@ -61,13 +68,7 @@ export function AdminShell() {
           <span className="admin-environment-label" title={environmentTitle}>V2</span>
         </div>
         <AdminNavigation />
-        <div className="admin-account">
-          <span>{accountLabel}</span>
-          <strong>{currentUser?.email}</strong>
-          <button type="button" className="quiet-button" onClick={() => void handleSignOut()} disabled={pending}>
-            {pending ? 'Odhlašuji…' : 'Odhlásit se'}
-          </button>
-        </div>
+        <div className="admin-account">{account}</div>
       </aside>
 
       <header className="admin-mobile-header">
@@ -81,13 +82,7 @@ export function AdminShell() {
           <summary aria-label="Otevřít navigaci administrace">Menu</summary>
           <div className="admin-mobile-menu">
             <AdminNavigation />
-            <div className="admin-account compact">
-              <span>{accountLabel}</span>
-              <strong>{currentUser?.email}</strong>
-              <button type="button" className="quiet-button" onClick={() => void handleSignOut()} disabled={pending}>
-                {pending ? 'Odhlašuji…' : 'Odhlásit se'}
-              </button>
-            </div>
+            <div className="admin-account compact">{account}</div>
           </div>
         </details>
       </header>

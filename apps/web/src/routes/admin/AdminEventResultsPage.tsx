@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { FinalStandingsTable } from '../../features/events/FinalStandingsTable';
 import { Link, useParams } from 'react-router-dom';
 import { getHistoricalResults, type HistoricalResults } from '../../features/events/historicalResultsRepository';
 import { QuizLoading } from '../../features/quizzes/QuizLoading';
@@ -37,9 +38,7 @@ export function AdminEventResultsPage() {
     {result?.status === 'available' && <section className="event-section historical-results" aria-label="Historické konečné pořadí">
       <p>Potvrzené konečné pořadí dokončené akce. Pouze pro čtení.</p>
       {result.completedAt && <p className="event-muted">Dokončeno {result.completedAt.toLocaleString('cs-CZ', { timeZone: 'Europe/Prague', dateStyle: 'medium', timeStyle: 'short' })} (Praha).</p>}
-      <table><caption>Konečné pořadí</caption><thead><tr><th scope="col">Pořadí</th><th scope="col">Tým</th><th scope="col">Body</th></tr></thead>
-        <tbody>{result.rows.map((row, index) => <tr key={index}><td>{row.rank}.</td><th scope="row">{row.teamName}</th><td>{(row.halfPoints / 2).toLocaleString('cs-CZ')}</td></tr>)}</tbody>
-      </table>
+      <FinalStandingsTable rows={result.rows} />
       <p className="event-muted">Shodné body znamenají shodné umístění. Pozdější změny kvízu nebo týmů toto potvrzené pořadí nemění.</p>
     </section>}
   </article>;
