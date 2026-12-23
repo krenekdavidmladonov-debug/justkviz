@@ -70,10 +70,12 @@ interface QuizState {
   readonly slides: readonly StoredEditorSlide[];
 }
 
-type SlideWriteState = Pick<QuizState, 'quizRef' | 'revision' | 'slides'> & {
-  readonly renamedRound?: string;
-  readonly derived?: ReadonlyMap<string, FirebaseFirestore.DocumentData | undefined>;
-};
+type SlideWriteState = Pick<QuizState, 'quizRef' | 'revision' | 'slides'>;
+interface QuizWriteOptions {
+  precondition?: FirebaseFirestore.Precondition;
+  editedQuestion?: string;
+  rename?: { id: string; title: string };
+}
 
 function snapshotData(snapshot: DocumentSnapshot, location: string): Record<string, unknown> {
   const value: unknown = snapshot.data();
@@ -149,9 +151,9 @@ function requireSlide(slides: readonly StoredEditorSlide[], id: string, kind: 's
   return { index, slide };
 }
 
-function requireRound(slides: readonly StoredEditorSlide[], roundId: string) {
+function requireRound(slides: readonly StoredEditorSlide[], roundId: string, message = 'Quiz round was not found.') {
   const members = slides.filter(slide => slideRoundId(slide) === roundId);
-  if (!members.length) throw new QuizEditorError('not-found', 'Quiz round was not found.');
+  if (!members.length) throw new QuizEditorError('not-found', message);
   return members;
 }
 
@@ -222,27 +224,32 @@ function slidesByRound(slides: readonly StoredEditorSlide[]) {
   return groups;
 }
 
-function prepareSlides(slides: readonly StoredEditorSlide[]) {
+function prepareSlides(slides: readonly StoredEditorSlide[], rename?: QuizWriteOptions['rename']) {
   const positioned = slides.map(({ id, data }, index): StoredEditorSlide => ({ id, data: { ...data, position: index + 1 } }));
-  let derivedQuestions = 0;
   const rounds = [...slidesByRound(positioned)].map(([roundId, group]) => {
     const questions = group.filter(slide => slide.data.isQuestion === true);
-    derivedQuestions += questions.length;
-    const { header, title: roundTitle } = storedRoundDetails(group);
+    const { header, title } = storedRoundDetails(group);
+    const renamed = rename?.id === roundId;
+    const roundTitle = renamed ? rename.title : title;
     let number = 0;
     for (const slide of group) {
-      if (roundTitle !== undefined) slide.data.roundTitle = roundTitle;
-      if (slide.data.isQuestion === true) {
-        slide.data.questionNumber = ++number;
-        slide.data.questionCount = questions.length;
+      const { data } = slide;
+      if (roundTitle !== undefined) data.roundTitle = roundTitle;
+      if (renamed && (isStoredRoundHeader(slide) || storedKind(slide) === 'recap')) {
+        if (data.customRoundHeading === true || (data.title && data.title !== title)) data.customRoundHeading = true;
+        else data.title = roundTitle;
+      }
+      if (data.isQuestion === true) {
+        data.questionNumber = ++number;
+        data.questionCount = questions.length;
       } else {
-        delete slide.data.questionNumber;
-        delete slide.data.questionCount;
+        delete data.questionNumber;
+        delete data.questionCount;
       }
     }
-    return { roundId, group, questions, header };
+    return { roundId, group, questions, header, renamed };
   });
-  return { slides: positioned, rounds, derivedQuestions, counts: stateCounts(positioned, rounds.length) };
+  return { slides: positioned, rounds, counts: stateCounts(positioned, rounds.length) };
 }
 
 function inferRoundType(questions: readonly StoredEditorSlide[]) {
@@ -251,24 +258,18 @@ function inferRoundType(questions: readonly StoredEditorSlide[]) {
   return 'classic';
 }
 
-function writeDerivedState(
-  transaction: Transaction,
-  state: SlideWriteState,
-  rounds: ReturnType<typeof prepareSlides>['rounds'],
-): void {
+async function writeDerivedState(
+  transaction: Transaction, state: SlideWriteState, { rounds, slides }: ReturnType<typeof prepareSlides>,
+  { editedQuestion, rename }: QuizWriteOptions,
+) {
   const remove = FieldValue.delete();
-  function merge(ref: FirebaseFirestore.DocumentReference, fields: Record<string, unknown>) {
-    const stored = state.derived?.get(ref.path);
-    if (stored && Object.entries(fields).every(([key, value]) =>
-      value === remove ? !Object.hasOwn(stored, key) : isDeepStrictEqual(stored[key], value))) return;
-    transaction.set(ref, fields, { merge: true });
-  }
+  const writes = new Map<FirebaseFirestore.DocumentReference, Record<string, unknown>>();
   const storedRoundIds = new Set(state.slides.map(slideRoundId));
-  for (const [index, { roundId, group, questions, header }] of rounds.entries()) {
+  for (const [index, { roundId, group, questions, header, renamed }] of rounds.entries()) {
     const roundPosition = index + 1;
     const existing = storedRoundIds.has(roundId);
     const round = state.quizRef.collection('rounds').doc(roundId);
-    merge(round, {
+    writes.set(round, {
       position: roundPosition,
       ...(existing ? {} : { type: inferRoundType(questions) }),
       slideCount: group.length,
@@ -276,7 +277,7 @@ function writeDerivedState(
       design: isObject(header?.data.design) ? normalizeSlideDesign(header.data.design) : remove,
       sourceSlideStart: group[0]?.data.position,
       sourceSlideEnd: group[group.length - 1]?.data.position,
-      ...(header === undefined && existing && roundId !== state.renamedRound ? {} : {
+      ...(header === undefined && existing && !renamed ? {} : {
         title: header?.data.roundTitle ?? header?.data.title ?? group[0]?.data.roundTitle ?? `${roundPosition}. kolo`,
       }),
     });
@@ -284,7 +285,7 @@ function writeDerivedState(
     questions.forEach((slide, index) => {
       const presentation = isObject(slide.data.presentation) ? slide.data.presentation : {};
       const field = (key: string, source = presentation) => Object.hasOwn(source, key) ? source[key] : remove;
-      merge(round.collection('questions').doc(slide.id), {
+      writes.set(round.collection('questions').doc(slide.id), {
         position: index + 1,
         prompt: typeof slide.data.text === 'string' && slide.data.text.length > 0
           ? slide.data.text
@@ -307,29 +308,44 @@ function writeDerivedState(
       });
     });
   }
+  if (slides.length + writes.size + 3 > maximumQuizWriteCount) {
+    throw new QuizEditorError('failed-precondition', 'Quiz is too large for one safe editor transaction.');
+  }
+  // An unchanged source slide can still have a missing or incomplete derived record.
+  const stored = new Map<string, FirebaseFirestore.DocumentData | undefined>();
+  if (editedQuestion || rename) {
+    const refs = [...writes.keys()].filter(ref => ref.id !== editedQuestion || ref.parent.id !== 'questions');
+    for (const doc of await transaction.getAll(...refs)) stored.set(doc.ref.path, doc.data());
+  }
+  for (const [ref, fields] of writes) {
+    const current = stored.get(ref.path);
+    if (current && Object.entries(fields).every(([key, value]) =>
+      value === remove ? !Object.hasOwn(current, key) : isDeepStrictEqual(current[key], value))) continue;
+    transaction.set(ref, fields, { merge: true });
+  }
 }
 
-function writeSlideDocuments(
-  transaction: Transaction,
-  state: SlideWriteState,
-  { slides, rounds, derivedQuestions }: ReturnType<typeof prepareSlides>,
+async function writeSlideDocuments(
+  transaction: Transaction, state: SlideWriteState, prepared: ReturnType<typeof prepareSlides>, options: QuizWriteOptions = {},
 ) {
+  const { slides } = prepared;
   if (slides.some(slide => slide.data.automaticAgenda === true)) {
     const mapped = slides.map(slide => mapEditorSlide(slide.id, slide.data));
     const model = buildSemanticQuizModel({ id: state.quizRef.id, title: '', description: '', revision: state.revision, slideCount: slides.length, roundCount: 0, questionCount: 0, slides: mapped });
-    const options = generatedAgendaOptions(model.rounds, mapped);
+    const agenda = generatedAgendaOptions(model.rounds, mapped);
     for (const slide of slides) {
-      if (slide.data.automaticAgenda === true) slide.data.options = options;
+      if (slide.data.automaticAgenda === true) slide.data.options = agenda;
     }
   }
-  const estimatedWrites = slides.length + derivedQuestions + rounds.length + 3;
-  if (estimatedWrites > maximumQuizWriteCount) {
-    throw new QuizEditorError('failed-precondition', 'Quiz is too large for one safe editor transaction.');
-  }
+  await writeDerivedState(transaction, state, prepared, options);
   for (const slide of changedSlides(state.slides, slides)) {
-    transaction.set(state.quizRef.collection('slides').doc(slide.id), slide.data);
+    const ref = state.quizRef.collection('slides').doc(slide.id);
+    const previous = options.rename && state.slides[Number(slide.data.position) - 1];
+    const { roundTitle } = slide.data;
+    if (previous?.id === slide.id && typeof roundTitle === 'string'
+      && isDeepStrictEqual({ ...previous.data, roundTitle }, slide.data)) transaction.update(ref, { roundTitle });
+    else transaction.set(ref, slide.data);
   }
-  writeDerivedState(transaction, state, rounds);
 }
 
 async function writeQuizState(
@@ -338,20 +354,10 @@ async function writeQuizState(
   slides: readonly StoredEditorSlide[],
   actor: AdminActor,
   selectedSlideId: string | undefined,
-  options: { precondition?: FirebaseFirestore.Precondition; editedQuestion?: string; renamedRound?: string } = {},
+  options: QuizWriteOptions = {},
 ): Promise<EditorQuizMutationResponse> {
-  const prepared = prepareSlides(slides);
-  let derived: SlideWriteState['derived'];
-  if (options.editedQuestion) {
-    // An unchanged source slide can still have a missing or incomplete derived record.
-    const refs = prepared.rounds.flatMap(({ roundId, questions }) => {
-      const round = state.quizRef.collection('rounds').doc(roundId);
-      return [round, ...questions.filter(q => q.id !== options.editedQuestion).map(q => round.collection('questions').doc(q.id))];
-    });
-    const docs = await transaction.getAll(...refs);
-    derived = new Map(docs.map(doc => [doc.ref.path, doc.data()]));
-  }
-  writeSlideDocuments(transaction, { ...state, derived, renamedRound: options.renamedRound }, prepared);
+  const prepared = prepareSlides(slides, options.rename);
+  await writeSlideDocuments(transaction, state, prepared, options);
   const summary = { revision: state.revision + 1, ...prepared.counts };
   transaction.update(state.quizRef, { ...summary, updatedAt: Timestamp.now(), updatedBy: actor.uid }, options.precondition ?? { exists: true });
   return { quizId: state.quizId, ...summary, selectedSlideId };
@@ -405,7 +411,7 @@ export const createQuiz = securedOnCall('createQuiz', callableOptions, async (re
         createdBy: actor.uid,
         updatedBy: actor.uid,
       });
-      writeSlideDocuments(transaction, { quizRef, revision: 0, slides: [] }, prepared);
+      await writeSlideDocuments(transaction, { quizRef, revision: 0, slides: [] }, prepared);
       return { quizId: identity.quizId, revision: 0, ...prepared.counts };
     });
   } catch (error) {
@@ -699,7 +705,7 @@ export const updateQuizSlide = quizMutation('updateQuizSlide', (payload, actor, 
     const data = preserveHiddenFields(current.data, applyKnownSlideUpdate(current.data, protectedInput));
     const roundId = slideRoundId(current);
     if (roundId && (isStoredRoundHeader(current) || currentKind === 'recap') && data.title !== current.data.title) {
-      const name = storedRoundDetails(state.slides.filter(member => slideRoundId(member) === roundId)).title;
+      const name = storedRoundDetails(requireRound(state.slides, roundId)).title;
       if (name !== undefined) {
         data.roundTitle = name;
         data.customRoundHeading = data.title !== name;
@@ -870,21 +876,10 @@ export const moveQuizSlide = quizMutation('moveQuizSlide', (payload, actor, quiz
 });
 
 export const updateQuizRound = quizMutation('updateQuizRound', (payload, actor, quizId, revision) => {
-  const roundId = requiredId(payload, 'roundId');
-  const title = requestedRoundTitle(payload);
+  const rename = { id: requiredId(payload, 'roundId'), title: requestedRoundTitle(payload) };
   return editQuiz(quizId, revision, (transaction, state) => {
-    const members = requireRound(state.slides, roundId);
-    const previous = storedRoundDetails(members).title;
-    const updated = state.slides.map((slide) => {
-      if (slideRoundId(slide) !== roundId) return slide;
-      const data: Record<string, unknown> = { ...slide.data, roundTitle: title };
-      if (isStoredRoundHeader(slide) || storedKind(slide) === 'recap') {
-        if (slide.data.customRoundHeading === true || (slide.data.title && slide.data.title !== previous)) data.customRoundHeading = true;
-        else data.title = title;
-      }
-      return { ...slide, data };
-    });
-    return writeQuizState(transaction, state, updated, actor, members[0]?.id, { renamedRound: roundId });
+    const [first] = requireRound(state.slides, rename.id);
+    return writeQuizState(transaction, state, state.slides, actor, first?.id, { rename });
   });
 });
 
@@ -898,8 +893,7 @@ export const reorderQuizQuestion = quizMutation('reorderQuizQuestion', (payload,
 });
 
 function insertQuestionsInRound(slides: StoredEditorSlide[], roundId: string, questions: readonly StoredEditorSlide[]) {
-  const target = slides.filter(slide => slideRoundId(slide) === roundId);
-  if (!target.length) throw new QuizEditorError('not-found', 'Target quiz round was not found.');
+  const target = requireRound(slides, roundId, 'Target quiz round was not found.');
   const title = target.find(slide => typeof slide.data.roundTitle === 'string')?.data.roundTitle;
   const recap = target.find(slide => storedKind(slide) === 'recap');
   const index = recap ? slides.indexOf(recap) : slides.indexOf(target.at(-1)!) + 1;
@@ -929,8 +923,8 @@ export const duplicateQuizRound = quizMutation('duplicateQuizRound', (payload, a
       throw new QuizEditorError('failed-precondition', 'Duplicated round would make the quiz too large.');
     }
     const newRoundId = state.quizRef.collection('rounds').doc().id;
-    const currentTitle = storedRoundDetails(source).title;
-    const copiedTitle = typeof currentTitle === 'string' && currentTitle.trim() !== '' ? `${currentTitle} – kopie` : 'Kopie kola';
+    const { title: currentTitle } = storedRoundDetails(source);
+    const copiedTitle = currentTitle?.trim() ? `${currentTitle} – kopie` : 'Kopie kola';
     const copies = source.map((slide) => ({
       id: state.quizRef.collection('slides').doc().id,
       data: {

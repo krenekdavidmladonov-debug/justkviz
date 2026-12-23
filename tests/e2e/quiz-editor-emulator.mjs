@@ -483,10 +483,15 @@ async function run() {
   assert.equal(removedImplicitQuestion.revision, 8);
   assert.equal((await getDoc(doc(db, 'quizzes', quizId, 'rounds', implicitSlide.roundId))).exists(), false);
 
+  const liveQuestions = adminDb.collection(`quizzes/${quizId}/rounds/live-round/questions`);
+  const [unchanged, stale] = (await liveQuestions.limit(2).get()).docs;
+  await stale.ref.update({ prompt: 'Neaktuální znění' });
   const renamedRound = await invoke('updateQuizRound', {
     quizId, roundId: 'live-round', title: 'Přejmenované syntetické kolo', expectedRevision: 8,
   });
   assert.equal(renamedRound.revision, 9);
+  assert.ok((await unchanged.ref.get()).updateTime.isEqual(unchanged.updateTime));
+  assert.deepEqual((await stale.ref.get()).data(), stale.data());
   assert.equal((await getDoc(doc(db, 'quizzes', quizId, 'rounds', 'live-round'))).data().title, 'Přejmenované syntetické kolo');
   assert.equal((await getDoc(slideRef('slide-001'))).data().kind, 'intro');
   await assertRoundTitleConsistency('live-round', 'Přejmenované syntetické kolo');
