@@ -14,7 +14,7 @@ import {
   mapEditorSlide,
   runQuizPreflight,
 } from '@filmovy-kviz/quiz-domain';
-import { getApps, initializeApp } from 'firebase-admin/app';
+import '../admin.js';
 import {
   FieldValue,
   getFirestore,
@@ -54,7 +54,6 @@ import {
   requiredId,
 } from './validation.js';
 
-if (getApps().length === 0) initializeApp();
 const db = getFirestore();
 const callableOptions = { region: 'europe-west1', cors: true } as const;
 const maximumSnapshotWrites = 475;

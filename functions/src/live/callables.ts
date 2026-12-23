@@ -1,7 +1,7 @@
 import { expectedRevision, isObject, nonNegativeInteger, requiredId } from '../request-fields.js';
 import { loadSlidePromptImages, loadUpcomingImages } from './upcoming-images.js';
 import { assertPlayableQuizSource } from '../quizzes/playable.js';
-import { getApps, initializeApp } from 'firebase-admin/app';
+import '../admin.js';
 import { FieldValue, getFirestore, Timestamp, type DocumentSnapshot, type DocumentReference, type Transaction } from 'firebase-admin/firestore';
 import { HttpsError, type CallableRequest } from 'firebase-functions/v2/https';
 import { type AccessRead, accessActor, securedOnCall, runAccessTransaction } from '../access/authorization.js';
@@ -26,7 +26,6 @@ import type {
   PrivateSlide,
 } from './types.js';
 
-if (getApps().length === 0) initializeApp();
 const db = getFirestore();
 const callableOptions = { region: 'europe-west1', cors: true } as const;
 

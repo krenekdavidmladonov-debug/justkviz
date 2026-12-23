@@ -1,7 +1,7 @@
 import { isObject } from '../request-fields.js';
 import { isWarmupPing, warmupResponse } from '../warmup/ping.js';
 import { assertEventReadable } from '../events/guards.js';
-import { getApps, initializeApp } from 'firebase-admin/app';
+import '../admin.js';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
 import * as logger from 'firebase-functions/logger';
@@ -19,8 +19,6 @@ import { assetPath, mediaSignature } from '../media/model.js';
 import { mediaBucket } from '../media/storage.js';
 import { printLogoAsset } from './logo.js';
 import { assertCurrentPrintSource } from './source-guard.js';
-
-if (getApps().length === 0) initializeApp();
 
 function record(value: unknown): Record<string, unknown> {
   if (!isObject(value)) {

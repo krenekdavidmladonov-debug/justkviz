@@ -1,7 +1,7 @@
 import { assertCapability, assertEventOperational, isCompletedEventHide } from '../events/guards.js';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 
-import { getApps, initializeApp } from 'firebase-admin/app';
+import '../admin.js';
 import { getFirestore, Timestamp, type DocumentReference, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https';
 import { accessActor, securedOnCall, runAccessTransaction } from '../access/authorization.js';
@@ -17,7 +17,6 @@ import { consumeRegistrationBudget, reportRegistrationThrottle } from './abuse.j
 import type { RegistrationCapacity, RegistrationInput } from './types.js';
 import { manualTeamInput, registrationInput, registrationWindow, requestId, requestToken } from './validation.js';
 
-if (getApps().length === 0) initializeApp();
 const db = getFirestore();
 const callableOptions = { region: 'europe-west1', cors: true } as const;
 

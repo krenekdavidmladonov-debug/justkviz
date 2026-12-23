@@ -1,71 +1,30 @@
 import { onRequest } from 'firebase-functions/v2/https';
 
 export {
-  createLiveSession,
-  endLiveSession,
-  finishMedia,
-  goToSlide,
-  hideAnswer,
-  nextSlide,
-  playMedia,
-  previousSlide,
-  reportMediaPlayback,
-  replayMedia,
-  revealAnswer,
-  selectRecapQuestion,
-  startIntro,
-  stopMedia,
+  createLiveSession, endLiveSession, startIntro, selectRecapQuestion,
+  goToSlide, nextSlide, previousSlide, revealAnswer, hideAnswer,
+  playMedia, stopMedia, finishMedia, replayMedia, reportMediaPlayback,
 } from './live/callables.js';
 
 export {
-  createQuiz,
-  createQuizSlide,
-  deleteQuizSlide,
-  duplicateQuiz,
-  duplicateQuizSlide,
-  duplicateQuizRound,
-  moveQuizQuestionToRound,
-  moveQuizRound,
-  moveQuizSlide,
-  removeQuizRound,
-  reorderQuizQuestion,
-  repairQuizPreflightIssue,
-  updateQuizRound,
-  updateQuizMetadata,
-  updateQuizSlide,
+  createQuiz, duplicateQuiz, updateQuizMetadata, repairQuizPreflightIssue,
+  createQuizRound, duplicateQuizRound, updateQuizRound, moveQuizRound, removeQuizRound,
+  createQuizSlide, duplicateQuizSlide, updateQuizSlide, deleteQuizSlide,
+  moveQuizQuestionToRound, moveQuizSlide, reorderQuizQuestion,
 } from './editor/callables.js';
 
-export {
-  archiveEvent,
-  cancelEvent,
-  createEvent,
-  lockEventQuiz,
-  updateEvent,
-} from './events/callables.js';
-
+export { archiveEvent, cancelEvent, createEvent, lockEventQuiz, updateEvent } from './events/callables.js';
 export { generatePrintArtifact } from './print/endpoint.js';
 
 export {
-  adminCancelEventRegistration,
-  adminAddEventTeam,
-  adminUpdateEventTeam,
-  cancelEventRegistration,
-  configureEventRegistration,
-  createEventRegistration,
-  getEventRegistration,
-  updateEventRegistration,
+  adminCancelEventRegistration, adminAddEventTeam, adminUpdateEventTeam,
+  configureEventRegistration, createEventRegistration, getEventRegistration,
+  updateEventRegistration, cancelEventRegistration,
 } from './registrations/callables.js';
 
-/** Minimal endpoint that does not initialize Admin SDK or access data. */
-export const health = onRequest(
-  {
-    region: 'europe-west1',
-    cors: false,
-  },
-  (_request, response) => {
-    response.status(200).json({ status: 'ok' });
-  },
-);
+export const health = onRequest({ region: 'europe-west1', cors: false }, (_request, response) => {
+  response.status(200).json({ status: 'ok' });
+});
 export { saveEventScore } from './scoring/callables.js';
 
 export { listRefereeAccess, issueRefereeAccess, changeRefereeAccess, readRefereeEvent, readRefereeHistory, saveRefereeScore } from './referee/callables.js';
@@ -85,7 +44,6 @@ export { readLocalEventMediaManifest } from './media/local-event-manifest.js';
 export { readLocalEventMediaAuthorization, readLocalProjectorMediaAuthority } from './media/local-projector-media.js';
 export { readLocalImageManifest, authorizeLocalImageBackup, readLocalImageAuthority } from './media/local-image-backup.js';
 
-export { createQuizRound } from './editor/callables.js';
 export { getMyAccess, listAccessUsers, createAccessInvitation, changeAccessInvitation, acceptAccessInvitation, updateAccessMembership, listAccessAudit, revokeMySessions } from './access/callables.js';
 export { readAccessData } from './access/reads.js';
 

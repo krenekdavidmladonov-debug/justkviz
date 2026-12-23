@@ -1,7 +1,7 @@
 import { buildSemanticQuizModel, questionRoundAtGap, generatedAgendaOptions, mapEditorSlide, mergeStoredDesign, normalizeSlideDesign, mergeStoredPrintTemplate } from '@filmovy-kviz/quiz-domain';
 import { assertQuizAssets } from '../media/model.js';
 import { isDeepStrictEqual } from 'node:util';
-import { getApps, initializeApp } from 'firebase-admin/app';
+import '../admin.js';
 import {
   FieldValue,
   getFirestore,
@@ -54,8 +54,6 @@ import {
   requiredId,
   validateQuizMetadata,
 } from './validation.js';
-
-if (getApps().length === 0) initializeApp();
 
 const db = getFirestore();
 const callableOptions = { region: 'europe-west1', cors: true } as const;

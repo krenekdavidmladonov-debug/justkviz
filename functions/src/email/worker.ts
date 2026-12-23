@@ -1,4 +1,4 @@
-import { getApps, initializeApp } from 'firebase-admin/app';
+import '../admin.js';
 import { getFirestore } from 'firebase-admin/firestore';
 import { getFunctions } from 'firebase-admin/functions';
 import { onDocumentCreated } from 'firebase-functions/v2/firestore';
@@ -8,7 +8,6 @@ import { cloudEmailOrigin, cloudGmailTransport, gmailWorkerSecrets, registration
 import { allowedRegistrationEmailIntent, allowedRegistrationOwnerNotificationIntent, registrationEmailActivation, registrationOwnerNotificationActivation } from './runtime.js';
 import { enqueueEmailTask, processEmailTask } from './task.js';
 
-if (getApps().length === 0) initializeApp();
 const region = 'europe-west1';
 
 export const dispatchRegistrationEmail = onDocumentCreated({
