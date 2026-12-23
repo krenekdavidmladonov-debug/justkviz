@@ -4,7 +4,7 @@ import { canHideInfoSlide, questionRoundAtGap, resolveSlideDesign, resolveLegacy
 import { SlideDesignFields, legacySlideDesign } from '../../features/editor/SlideDesignFields';
 import { ResultTemplatePreview } from '../../features/editor/ResultTemplatePreview';
 import { PrintTemplateFields } from '../../features/print/PrintTemplateFields';
-import { QuizPractice, practiceSlides } from '../../features/editor/QuizPractice';
+import { QuizPractice, isPracticeSlide } from '../../features/editor/QuizPractice';
 import { MediaAuthoringContext } from '../../features/media/MediaUploadField';
 import { usePrivateMediaPrefetch } from '../../features/media/usePrivateMediaPrefetch';
 import { DriveMediaImportStatus } from '../../features/drive/DriveMediaImportStatus';
@@ -27,23 +27,7 @@ import {
 } from '../../features/editor/EditorForms';
 import { EditorOutline, type EveningItem } from '../../features/editor/EditorOutline';
 import { moveOutlineQuestion, moveOutlineRound } from '../../features/editor/outlineMoves';
-import {
-  createQuizSlide,
-  createQuizRound,
-  deleteQuizSlide,
-  duplicateQuizRound,
-  duplicateQuizSlide,
-  moveQuizQuestionToRound,
-  moveQuizRound,
-  moveQuizSlide,
-  moveProgramSlide,
-  removeQuizRound,
-  reorderQuizQuestion,
-  staleEditorMessage,
-  updateQuizMetadata,
-  updateQuizRound,
-  updateQuizSlide,
-} from '../../features/editor/editorApi';
+import * as editorApi from '../../features/editor/editorApi';
 import { getEditorQuiz } from '../../features/editor/editorRepository';
 import { warmSlideActionOnce } from '../../features/events/eventWarmup';
 import {
@@ -55,7 +39,7 @@ import {
 } from '../../features/editor/semanticModel';
 import { editorSaveLabels, editorSaveStatus } from '../../features/editor/sessionState';
 import { overlayEntries, saveEditorEntries, type EditorEntries, type PendingEditorEntry, type PendingMetadata } from '../../features/editor/workingCopy';
-import type { CreatableQuestionType, EditableSlideKind, EditorQuiz, EditorSlide } from '../../features/editor/types';
+import type { CreatableQuestionType, EditableSlideKind, EditorMutationResponse, EditorQuiz, EditorSlide } from '../../features/editor/types';
 import { hasSaveBlockingIssues, questionIssues } from '../../features/editor/validation';
 import { defaultRules, generatedAgendaOptions } from '../../features/presentation/model';
 import { QuizPreflightPanel } from '../../features/preflight/QuizPreflightPanel';
@@ -76,10 +60,6 @@ interface PendingFixFocus {
   readonly questionId?: string;
 }
 
-const questionKinds = new Set<EditableSlideKind>([
-  'question', 'text', 'classic', 'free', 'image', 'picture', 'photo', 'audio', 'music', 'video', 'youtube', 'pl', 'legacy',
-]);
-
 const emptyFields = {
   title: '', text: '', moderatorNote: '', options: [] as readonly string[], correctAnswer: '', media: [] as const,
   presentation: {
@@ -98,7 +78,7 @@ function localDraft(kind: EditableSlideKind, position: number, values: Partial<E
     position,
     storedKind: kind,
     kind,
-    isQuestion: questionKinds.has(kind),
+    isQuestion: false,
     ...values,
   };
 }
@@ -108,7 +88,7 @@ function newQuestionDraft(type: CreatableQuestionType, round: SemanticRound | un
   const questions = round?.questions ?? [];
   const questionNumber = questions.filter(question => question.slide.position < position).length + 1;
   return localDraft(kind, position, {
-    id: `local-question-${type}`,
+    id: `local-question-${type}`, isQuestion: true,
     ...(round && round.id !== 'roundless' ? { roundId: round.id, roundTitle: round.title } : {}),
     questionNumber,
     questionCount: questions.length + 1,
@@ -124,10 +104,10 @@ function systemDraft(key: string, model: SemanticQuizModel, position: number): E
   return localDraft('intro', position);
 }
 
-function roundForSelection(key: string, model: SemanticQuizModel): SemanticRound | undefined {
-  if (key.startsWith('round:')) return model.rounds.find((round) => round.id === key.slice('round:'.length));
-  const slideId = key.startsWith('slide:') ? key.slice('slide:'.length) : undefined;
-  return slideId === undefined ? undefined : model.rounds.find((round) => round.slides.some((slide) => slide.id === slideId));
+function roundForSelection(key: string, model: SemanticQuizModel, draftRoundId?: string) {
+  const slide = key.startsWith('slide:') ? model.slideById.get(key.slice(6)) : undefined;
+  const id = key.startsWith('round:') ? key.slice(6) : slide?.roundId ?? (slide?.isQuestion ? 'roundless' : draftRoundId);
+  return id === undefined ? undefined : model.rounds.find(round => round.id === id);
 }
 
 function selectionForSlide(slideId: string, model: SemanticQuizModel): string {
@@ -135,6 +115,10 @@ function selectionForSlide(slideId: string, model: SemanticQuizModel): string {
   if (section) return `system:${section.key}`;
   const round = model.rounds.find((item) => item.settingsSlide?.id === slideId);
   return round === undefined ? `slide:${slideId}` : `round:${round.id}`;
+}
+
+function quizAction<T extends unknown[]>(operation: (id: string, revision: number, ...args: T) => Promise<EditorMutationResponse>, ...args: T) {
+  return (quiz: EditorQuiz) => operation(quiz.id, quiz.revision, ...args);
 }
 
 function safeErrorMessage(error: unknown): string {
@@ -180,8 +164,10 @@ function rebaseDriveChanges(base: EditorQuiz, fresh: EditorQuiz, entries: Editor
   for (const [key, entry] of Object.entries(entries)) {
     let draft = entry.draft;
     if (draft && entry.pendingCreate === null) {
-      const original = base.slides.find(slide => slide.id === draft!.id), remote = fresh.slides.find(slide => slide.id === draft!.id);
-      if (!original || !remote) return null;
+      const { id, position } = draft;
+      const index = base.slides[position - 1]?.id === id ? position - 1 : base.slides.findIndex(slide => slide.id === id);
+      if (index < 0) return null;
+      const original = base.slides[index]!, remote = fresh.slides[index]!;
       // Source and timing describe one clip. Never apply a local old-source offset to a newly trimmed file.
       const clip = (slide: EditorSlide) => [slide.kind, slide.mediaSource, slide.clipStartSeconds, slide.clipEndSeconds];
       if (!sameEditorValue(clip(draft), clip(original)) && !sameEditorValue(clip(remote), clip(original)) && !sameEditorValue(clip(draft), clip(remote))) return null;
@@ -200,7 +186,7 @@ function rebaseDriveChanges(base: EditorQuiz, fresh: EditorQuiz, entries: Editor
   return { entries: merged as EditorEntries, metadata: mergedMetadata };
 }
 function revisionConflict(error: unknown): boolean {
-  return error instanceof Error && (error.message === staleEditorMessage || /aborted|revision|newer|stale/iu.test(error.message));
+  return error instanceof Error && (error.message === editorApi.staleEditorMessage || /aborted|revision|newer|stale/iu.test(error.message));
 }
 
 const initialSelection = {
@@ -277,9 +263,9 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
   }
   const semantic = useMemo(() => quiz && buildSemanticQuizModel(quiz), [quiz]);
   const edit = selection.edit ?? parked[selectedKey];
-  const selectedRound = useMemo(() => selectedKey === 'draft'
-    ? semantic?.rounds.find(round => round.id === edit?.draft?.roundId)
-    : semantic ? roundForSelection(selectedKey, semantic) : undefined, [semantic, selectedKey, edit?.draft?.roundId]);
+  const draftRoundId = selectedKey === 'draft' ? edit?.draft?.roundId : undefined;
+  const selectedRound = useMemo(() => semantic ? roundForSelection(selectedKey, semantic, draftRoundId) : undefined,
+    [semantic, selectedKey, draftRoundId]);
   const active = useMemo(() => edit ?? savedEntry(selectedKey, semantic, selectedRound), [edit, selectedKey, semantic, selectedRound]);
   const { draft, dirtySlide, dirtyRound, roundTitle, pendingCreate } = active;
   const [navigation, setNavigation] = useState<{ target?: string; saved?: boolean } | null>(null);
@@ -334,7 +320,6 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     else if (navigation.target) setSelectedKey(navigation.target);
     setNavigation(null);
   }, [blocker, navigation, setSelectedKey]);
-  const practiceAvailable = useMemo(() => quiz !== null && practiceSlides(quiz).length > 0, [quiz]);
   const collectEntries = useCallback((saveAs?: 'draft' | 'ready'): EditorEntries => {
     if (!edit && !saveAs) return parked;
     // Keep earlier edits first, even when revisiting a parked question.
@@ -386,15 +371,11 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
 
   const reload = useCallback(async (preferredKey = 'quiz', preferredSlideId?: string): Promise<EditorQuiz | null> => {
     const attempt = ++loadGeneration.current;
-    if (!quizId) {
-      setError('Kvíz nelze otevřít, protože chybí jeho identifikátor.');
-      return null;
-    }
     try {
-      const loaded = await getEditorQuiz(quizId);
+      const loaded = quizId ? await getEditorQuiz(quizId) : null;
       if (attempt !== loadGeneration.current) return null;
       if (loaded === null) {
-        setError('Kvíz nebyl nalezen.');
+        setError(quizId ? 'Kvíz nebyl nalezen.' : 'Kvíz nelze otevřít, protože chybí jeho identifikátor.');
         return null;
       }
       setQuiz(loaded);
@@ -429,7 +410,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
       setMetadataDraft(rebased.metadata);
       setSelectedKey(current.selectedKey);
     }).catch(() => { /* A background read must not replace the editor's save/error state. */ });
-  }, [busy, dirty, driveEnabled, driveRefreshNeeded, isBusy, quiz?.id, quizId, setSelectedKey]);
+  }, [busy, driveEnabled, driveRefreshNeeded, isBusy, quiz?.id, quizId, setSelectedKey]);
 
   useEffect(() => {
     if (semantic === null || quiz?.id !== quizId) return;
@@ -489,7 +470,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     if (metadataDraft && metadataDraft.title.trim() === '') { setError('Název kvízu nesmí být prázdný.'); return null; }
     setError(null); setSaveFailed(false); setRefreshFailure(null);
     return runSaving(async signal => {
-      const operations = { signal, updateSlide: updateQuizSlide, createSlide: createQuizSlide, updateRound: updateQuizRound, updateMetadata: updateQuizMetadata };
+      const operations = { signal, updateSlide: editorApi.updateQuizSlide, createSlide: editorApi.createQuizSlide, updateRound: editorApi.updateQuizRound, updateMetadata: editorApi.updateQuizMetadata };
       let base = quiz;
       let metadata = metadataDraft;
       const importing = driveEnabled && driveImports.entries.length > 0;
@@ -568,6 +549,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
   }, []);
 
   function discardDraft(target = selectedKey) {
+    if (driveRefreshNeeded !== driveRefreshApplied.current) driveReady();
     resetWorkingCopy(target === 'draft' ? (draft?.roundId ? `round:${draft.roundId}` : 'quiz') : target);
   }
 
@@ -590,18 +572,14 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     if (window.matchMedia('(max-width: 767px)').matches) setActivePanel('content');
   }
 
-  function openPreflightFix(target: PreflightFixTarget) {
+  function openPreflightFix({ kind, questionId, roundId, systemKey, field }: PreflightFixTarget) {
     let selectionKey = 'quiz';
-    if (target.kind === 'question' && target.questionId !== undefined) {
-      selectionKey = pendingCreate !== null && draft?.id === target.questionId ? 'draft' : `slide:${target.questionId}`;
-    } else if (target.kind === 'round' && target.roundId !== undefined) {
-      selectionKey = `round:${target.roundId}`;
-    } else if (target.kind === 'system' && target.systemKey !== undefined) {
-      selectionKey = `system:${target.systemKey}`;
-    }
+    if (kind === 'question' && questionId !== undefined) selectionKey = pendingCreate && draft?.id === questionId ? 'draft' : `slide:${questionId}`;
+    if (kind === 'round' && roundId !== undefined) selectionKey = `round:${roundId}`;
+    if (kind === 'system' && systemKey !== undefined) selectionKey = `system:${systemKey}`;
     setCheckedCopy(undefined);
     setActivePanel('content');
-    if (target.field !== undefined) setPendingFixFocus({ selectionKey, field: target.field, questionId: target.questionId });
+    if (field !== undefined) setPendingFixFocus({ selectionKey, field, questionId });
     select(selectionKey);
   }
 
@@ -657,7 +635,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
   function gapPosition(current: EditorQuiz, beforeId: string | null) {
     if (beforeId === null) return current.slideCount + 1;
     const slide = current.slides.find(item => item.id === beforeId);
-    if (!slide) throw new Error(staleEditorMessage);
+    if (!slide) throw new Error(editorApi.staleEditorMessage);
     return slide.position;
   }
 
@@ -674,15 +652,15 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     }
     void mutate(current => {
       const position = gapPosition(current, beforeId);
-      if (type === 'round') return createQuizRound(current.id, current.revision, `${modelFor(current).rounds.length + 1}. kolo`, position);
+      if (type === 'round') return editorApi.createQuizRound(current.id, current.revision, `${modelFor(current).rounds.length + 1}. kolo`, position);
       if (type === 'recap') {
         const roundId = roundAtPosition(current, position);
         const round = modelFor(current).rounds.find(item => item.id === roundId);
-        return createQuizSlide(current.id, current.revision, position, localDraft('recap', position, { title: round?.title ?? '1. kolo' }), roundId ? undefined : 'first-round', roundId);
+        return editorApi.createQuizSlide(current.id, current.revision, position, localDraft('recap', position, { title: round?.title ?? '1. kolo' }), roundId ? undefined : 'first-round', roundId);
       }
       const titles = { title: 'Titulní snímek', info: 'Organizační sdělení', pause: 'Přestávka', intro: 'Vítejte', rules: 'Pravidla', agenda: 'Harmonogram', 'thank-you': 'Děkujeme, že jste hráli!', end: 'Děkujeme za hru' };
       const slide = localDraft(type === 'pause' ? 'info' : type, position, { title: titles[type], ...(type === 'rules' ? { options: [...defaultRules] } : {}) });
-      return createQuizSlide(current.id, current.revision, position, slide, 'quiz');
+      return editorApi.createQuizSlide(current.id, current.revision, position, slide, 'quiz');
     }, { save: true });
   }
 
@@ -716,8 +694,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     });
   }
 
-  if (leaving) return <QuizLoading label="Načítám další stránku…" />;
-  if (quiz === null && error === null) return <QuizLoading label="Načítám editor kvízu…" />;
+  if (leaving || (!quiz && !error)) return <QuizLoading label={leaving ? 'Načítám další stránku…' : 'Načítám editor kvízu…'} />;
   if (quiz === null || semantic === null) return <QuizErrorState message={error ?? 'Kvíz se nepodařilo otevřít.'} onRetry={() => void reload()} />;
 
   if (practicing) return <QuizPractice quiz={quiz} onClose={() => { restorePracticeFocus.current = true; setPracticing(false); }} />;
@@ -756,7 +733,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
   const structuralDisabled = actionsDisabled || dirty;
   const deletionDisabled = structuralDisabled || !can('quiz.delete');
   const deletionReason = readOnly || !can('quiz.delete') ? 'Smazání vyžaduje oprávnění upravovat a mazat obsah kvízu.' : structureRefreshPending ? 'Nejprve načtěte aktuální pořadí.' : dirty ? 'Nejprve uložte nebo zahoďte rozepsané změny.' : uploading ? 'Nejprve dokončete nahrávání média.' : saving ? 'Právě probíhá změna kvízu.' : undefined;
-  const addRound = () => void mutate(current => createQuizRound(current.id, current.revision, `${modelFor(current).rounds.length + 1}. kolo`), { save: true });
+  const addRound = () => void mutate(current => editorApi.createQuizRound(current.id, current.revision, `${modelFor(current).rounds.length + 1}. kolo`), { save: true });
   const targetRounds = !isLocalQuestion && selectedRound && draft?.isQuestion
     ? semantic.rounds.filter(round => round.id !== selectedRound.id && round.id !== 'roundless') : [];
   const confirmNavigation = navigation !== null || blocker.state === 'blocked';
@@ -784,7 +761,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
         />
       )}
       {removeQuestion !== null && <RemoveQuestionDialog question={removeQuestion} busy={busy} error={error}
-        onDelete={() => void mutate(current => deleteQuizSlide(current.id, current.revision, removeQuestion.id), { key: removeQuestion.roundId ? `round:${removeQuestion.roundId}` : 'quiz' })}
+        onDelete={() => void mutate(quizAction(editorApi.deleteQuizSlide, removeQuestion.id), { key: removeQuestion.roundId ? `round:${removeQuestion.roundId}` : 'quiz' })}
         onCancel={() => setRemoval(null)} />}
       {removeRound !== null && (
         <RemoveRoundDialog
@@ -792,8 +769,8 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
           rounds={semantic.rounds}
           busy={busy}
           error={error}
-          onMove={(targetRoundId) => void mutate((current) => removeQuizRound(current.id, current.revision, removeRound.id, 'move', targetRoundId), { key: 'quiz' })}
-          onDelete={() => void mutate((current) => removeQuizRound(current.id, current.revision, removeRound.id, 'delete'), { key: 'quiz' })}
+          onMove={(targetRoundId) => void mutate(quizAction(editorApi.removeQuizRound, removeRound.id, 'move', targetRoundId), { key: 'quiz' })}
+          onDelete={() => void mutate(quizAction(editorApi.removeQuizRound, removeRound.id, 'delete'), { key: 'quiz' })}
           onCancel={() => setRemoval(null)}
         />
       )}
@@ -810,7 +787,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
           {!dirty && !saving && !saveFailed && lastSavedAt && <time className="working-copy-count" dateTime={lastSavedAt.toISOString()}>Vše uloženo v {lastSavedAt.toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' })}</time>}
           {dirty && <span className="working-copy-count">Rozpracované položky: {dirtyCount}</span>}
           <button type="button" className="primary-button" disabled={actionsDisabled || !dirty} onClick={() => void saveAll()}>Uložit vše</button>
-          <button type="button" ref={practiceButtonRef} className="secondary-button practice-button" disabled={dirty || busy || !practiceAvailable} title={dirty ? 'Nejprve uložte rozepsané změny.' : undefined} onClick={() => setPracticing(true)}>Zkouška</button>
+          <button type="button" ref={practiceButtonRef} className="secondary-button practice-button" disabled={dirty || busy || !quiz.slides.some(isPracticeSlide)} title={dirty ? 'Nejprve uložte rozepsané změny.' : undefined} onClick={() => setPracticing(true)}>Zkouška</button>
           <GuideLink chapter="obsah" topic="Uložení a zkouška" />
           <details className="editor-more-actions" ref={actionsMenuRef} onKeyDown={event => {
             if (event.key === 'Escape') { event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); }
@@ -869,7 +846,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
           disabledReason={readOnly ? 'Máte oprávnění pouze ke čtení.' : structureRefreshPending ? 'Nejprve načtěte aktuální pořadí.' : uploading ? 'Nejdříve dokončete nahrávání média.' : saving ? 'Právě ukládám změny…' : 'Pro přesouvání nejprve uložte nebo zahoďte rozepsané změny.'}
           onMove={(id, roundId, beforeId) => mutate((current, signal) => moveOutlineQuestion(current, id, roundId, beforeId, signal), { key: `slide:${id}`, move: 'question' })}
           onMoveRound={(id, beforeId) => mutate((current, signal) => moveOutlineRound(current, id, beforeId, signal), { key: `round:${id}`, move: 'round' })}
-          onMoveSlide={(id, beforeId) => mutate(current => moveProgramSlide(current.id, current.revision, id, beforeId), { key: `slide:${id}`, move: 'announcement' })}
+          onMoveSlide={(id, beforeId) => mutate(quizAction(editorApi.moveProgramSlide, id, beforeId), { key: `slide:${id}`, move: 'announcement' })}
           deleteDisabled={deletionDisabled}
           questionDeleteDisabled={deletionDisabled || quiz.slideCount <= 1}
           deleteDisabledReason={deletionReason}
@@ -913,9 +890,9 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
                 onChange={changeDraft} />
               {selectedRound.id !== 'roundless' && <div className="editor-get-started"><button type="button" className="primary-button" disabled={actionsDisabled} onClick={() => void createQuestion(selectedRound.id)}>Přidat otázku</button><p className="field-help">Stačí zadání a správná odpověď. Média přidáte podle potřeby.</p></div>}
               {selectedRound.id !== 'roundless' ? <details className="editor-extra"><summary>Další akce kola</summary><div className="semantic-actions round-actions">
-                <button type="button" className="secondary-button" disabled={structuralDisabled || selectedRound.position === 1} onClick={() => void mutate((current) => moveQuizRound(current.id, current.revision, selectedRound.id, -1), { move: 'round' })}>Přesunout nahoru</button>
-                <button type="button" className="secondary-button" disabled={structuralDisabled || selectedRound.position === semantic.rounds.length} onClick={() => void mutate((current) => moveQuizRound(current.id, current.revision, selectedRound.id, 1), { move: 'round' })}>Přesunout dolů</button>
-                <button type="button" className="secondary-button" disabled={structuralDisabled} onClick={() => void mutate((current) => duplicateQuizRound(current.id, current.revision, selectedRound.id))}>Duplikovat včetně otázek</button>
+                <button type="button" className="secondary-button" disabled={structuralDisabled || selectedRound.position === 1} onClick={() => void mutate(quizAction(editorApi.moveQuizRound, selectedRound.id, -1), { move: 'round' })}>Přesunout nahoru</button>
+                <button type="button" className="secondary-button" disabled={structuralDisabled || selectedRound.position === semantic.rounds.length} onClick={() => void mutate(quizAction(editorApi.moveQuizRound, selectedRound.id, 1), { move: 'round' })}>Přesunout dolů</button>
+                <button type="button" className="secondary-button" disabled={structuralDisabled} onClick={() => void mutate(quizAction(editorApi.duplicateQuizRound, selectedRound.id))}>Duplikovat včetně otázek</button>
               </div></details> : <p className="field-help">Toto je bezpečný přehled starších otázek bez přiřazeného kola. Otázky můžete jednotlivě přesunout.</p>}
             </>
           )}
@@ -932,13 +909,13 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
               </div>
               {!isLocalQuestion && selectedRound !== undefined && (
                 <details className="editor-extra" data-preflight-field="order"><summary>Duplikovat nebo přesunout otázku</summary><div className="semantic-actions question-actions">
-                  <button type="button" className="secondary-button" disabled={structuralDisabled || questionNumber === 1} onClick={() => void mutate((current) => reorderQuizQuestion(current.id, current.revision, draft.id, -1), { move: 'question' })}>Posunout nahoru</button>
-                  <button type="button" className="secondary-button" disabled={structuralDisabled || questionNumber === selectedRound.questions.length} onClick={() => void mutate((current) => reorderQuizQuestion(current.id, current.revision, draft.id, 1), { move: 'question' })}>Posunout dolů</button>
-                  <button type="button" className="secondary-button" disabled={structuralDisabled} onClick={() => void mutate((current) => duplicateQuizSlide(current.id, current.revision, draft.id))}>Duplikovat</button>
+                  <button type="button" className="secondary-button" disabled={structuralDisabled || questionNumber === 1} onClick={() => void mutate(quizAction(editorApi.reorderQuizQuestion, draft.id, -1), { move: 'question' })}>Posunout nahoru</button>
+                  <button type="button" className="secondary-button" disabled={structuralDisabled || questionNumber === selectedRound.questions.length} onClick={() => void mutate(quizAction(editorApi.reorderQuizQuestion, draft.id, 1), { move: 'question' })}>Posunout dolů</button>
+                  <button type="button" className="secondary-button" disabled={structuralDisabled} onClick={() => void mutate(quizAction(editorApi.duplicateQuizSlide, draft.id))}>Duplikovat</button>
                   {targetRounds.length > 0 && (
                     <label className="move-to-round">Přesunout do kola
                       <select aria-label="Přesunout do kola" disabled={structuralDisabled} defaultValue="" onChange={(event) => {
-                        if (event.target.value !== '') void mutate((current) => moveQuizQuestionToRound(current.id, current.revision, draft.id, event.target.value), { move: 'question' });
+                        if (event.target.value !== '') void mutate(quizAction(editorApi.moveQuizQuestionToRound, draft.id, event.target.value), { move: 'question' });
                       }}>
                         <option value="" disabled>Vyberte…</option>
                         {targetRounds.map((round) => <option key={round.id} value={round.id}>{round.position}. kolo – {round.title}</option>)}
@@ -959,12 +936,12 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
           {draft !== null && <EditorDisclosure key={`design:${selectedKey}`} field="backgroundImage" title={`Vzhled ${isRound ? 'celého kola' : 'otázky nebo slidu'}`} busy={uploading}>{() => <SlideDesignFields lockLayout={draft.isQuestion || isRound} scope={isRound ? 'round' : 'slide'} value={draft.design ?? {}} legacy={legacySlideDesign({ ...draft, ...resolveLegacySlideAppearance(appearance, draft) })} legacyResetAvailable={Boolean(draft.backgroundImage) || (draft.backgroundOverlay ?? draft.presentation.backgroundOverlay ?? 0) > 0 || draft.imageLayout !== undefined} inherited={inheritedDesign} disabled={actionsDisabled} onChange={value => changeDraft({ ...draft, design: value })} onReset={() => changeDraft({ ...draft, design: {}, resetAppearance: true, backgroundImage: '', backgroundOverlay: null, imageLayout: undefined, presentation: { ...draft.presentation, backgroundOverlay: null } })} />}</EditorDisclosure>}
           {draft?.isQuestion && answersReadable && <EditorDisclosure key={`answer-design:${selectedKey}`} title="Vzhled odhalené odpovědi" busy={uploading}>{() => <SlideDesignFields lockLayout scope="answer" value={draft.answerDesign ?? {}} inherited={resolveSlideDesign(legacySlideDesign(draft), inheritedDesign, draft.design)} disabled={actionsDisabled || !can('quiz.answers.edit')} onChange={value => changeDraft({ ...draft, answerDesign: value })} />}</EditorDisclosure>}
           {draft !== null && !draft.isQuestion && ['info', 'end', 'title', 'thank-you'].includes(draft.kind) && !pendingCreate && <div className="semantic-actions">
-            {draft.kind !== 'thank-you' && <button type="button" className="secondary-button" disabled={structuralDisabled} onClick={() => void mutate(current => duplicateQuizSlide(current.id, current.revision, draft.id))}>Duplikovat slide</button>}
-              <button type="button" className="secondary-button" disabled={structuralDisabled || draft.position <= 1} onClick={() => void mutate(current => moveQuizSlide(current.id, current.revision, draft.id, -1), { move: 'announcement' })}>Posunout před předchozí slide</button>
-              <button type="button" className="secondary-button" disabled={structuralDisabled || draft.position >= quiz.slideCount} onClick={() => void mutate(current => moveQuizSlide(current.id, current.revision, draft.id, 1), { move: 'announcement' })}>Posunout za následující slide</button>
+            {draft.kind !== 'thank-you' && <button type="button" className="secondary-button" disabled={structuralDisabled} onClick={() => void mutate(quizAction(editorApi.duplicateQuizSlide, draft.id))}>Duplikovat slide</button>}
+              <button type="button" className="secondary-button" disabled={structuralDisabled || draft.position <= 1} onClick={() => void mutate(quizAction(editorApi.moveQuizSlide, draft.id, -1), { move: 'announcement' })}>Posunout před předchozí slide</button>
+              <button type="button" className="secondary-button" disabled={structuralDisabled || draft.position >= quiz.slideCount} onClick={() => void mutate(quizAction(editorApi.moveQuizSlide, draft.id, 1), { move: 'announcement' })}>Posunout za následující slide</button>
             <button type="button" className="danger-button" disabled={structuralDisabled || !can('quiz.delete') || (quiz.slideCount <= 1 && draft.kind !== 'thank-you')} onClick={() => {
               if (window.confirm(draft.kind === 'thank-you' ? 'Odstranit poděkování před vyhlášením?' : 'Odstranit tento informační slide?')) {
-                void mutate(current => deleteQuizSlide(current.id, current.revision, draft.id), { key: draft.kind === 'thank-you' ? 'quiz' : selectedKey });
+                void mutate(quizAction(editorApi.deleteQuizSlide, draft.id), { key: draft.kind === 'thank-you' ? 'quiz' : selectedKey });
               }
             }}>Odstranit slide</button>
           </div>}

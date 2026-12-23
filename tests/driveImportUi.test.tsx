@@ -126,6 +126,7 @@ it('does not overwrite typing that starts while the background reload is in flig
   vi.mocked(getEditorQuiz).mockImplementationOnce(() => new Promise(resolve => { completeRead = resolve; }));
   vi.mocked(accessCall).mockResolvedValue({ jobId: 'job-1', status: 'ready', reference: owned }); await advance();
   await change('prompt', 'Rozepsáno během načítání');
+  expect(getEditorQuiz).toHaveBeenCalledTimes(3);
   await act(async () => completeRead(structuredClone(server)));
   expect(host.querySelector<HTMLTextAreaElement>('[data-preflight-field="prompt"] textarea')?.value).toBe('Rozepsáno během načítání');
   expect(host.querySelector('[data-test-source]')?.getAttribute('data-test-source')).toBe(owned);
@@ -173,6 +174,9 @@ it('preserves and reports genuine overlapping prompt changes instead of replacin
   expect(updateQuizSlide).toHaveBeenCalledTimes(1);
   expect(server.slides[0]?.text).toBe('Souběžné cizí zadání');
   expect(host.querySelector<HTMLTextAreaElement>('[data-preflight-field="prompt"] textarea')?.value).toBe('Moje neuložené zadání');
+  await click('Zahodit změny…'); await click('Pokračovat bez uložení');
+  expect(host.querySelector<HTMLTextAreaElement>('[data-preflight-field="prompt"] textarea')?.value).toBe('Souběžné cizí zadání');
+  expect(host.querySelector('[data-test-source]')?.getAttribute('data-test-source')).toBe(owned);
 });
 
 it('never applies an old-source time offset to the newly trimmed media', async () => {

@@ -6,10 +6,11 @@ import type { MediaPlaybackCommand } from '../presentation/types';
 import { usePrivateMediaPrefetch } from '../media/usePrivateMediaPrefetch';
 import { liveNavigationDirection } from '../live/navigationKeys';
 
+export const isPracticeSlide = (slide: EditorSlide) => slide.hidden !== true || !canHideInfoSlide(slide);
 export function practiceSlides(quiz: EditorQuiz): readonly EditorSlide[] {
   // Rehearse the same persisted stream consumed by snapshots and live sessions.
   // Missing system sections and manually authored agendas must stay unchanged.
-  return quiz.slides.filter(slide => !(slide.hidden === true && canHideInfoSlide(slide))).sort((a, b) => a.position - b.position);
+  return quiz.slides.filter(isPracticeSlide).sort((a, b) => a.position - b.position);
 }
 
 /** Private in-memory rehearsal. No session, channel, persistence or public URL. */
