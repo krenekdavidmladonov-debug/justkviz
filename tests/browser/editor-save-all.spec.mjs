@@ -31,14 +31,15 @@ const select = async (page, index) => { await page.locator('.outline-round').fir
 const prompt = page => page.getByRole('textbox', { name: 'Otázka *', exact: true });
 const save = page => page.getByRole('button', { name: 'Uložit vše', exact: true }).click();
 
-async function dropRefreshAfterQuestionWrite(page) {
+async function dropRefreshAfterQuestionWrite(page, operation = 'updateQuizSlide', loseResponse = false) {
   const state = { writes: [], editorReads: 0, allowRefresh: false };
-  await page.route('**/updateQuizSlide', async route => {
+  await page.route('**/' + operation, async route => {
     if (route.request().method() !== 'POST') return route.continue();
     const { slideId, expectedRevision } = route.request().postDataJSON().data;
     const response = await route.fetch();
     expect(response.status()).toBe(200);
     state.writes.push({ slideId, expectedRevision });
+    if (loseResponse) return route.abort('failed');
     await route.fulfill({ response });
   });
   await page.route('**/readAccessData', route => {
@@ -81,6 +82,32 @@ test('browser offline before saving keeps the draft and reconnect writes it once
     await f.identity.dispose();
   }
 });
+
+for (const operation of ['reorderQuizQuestion', 'duplicateQuizSlide']) {
+  const copy = operation === 'duplicateQuizSlide';
+  test(`${copy ? 'lost copy acknowledgement' : 'confirmed move'} recovers with a read-only retry after a failed refresh`, async ({ page }) => {
+    const f = await fixture(page);
+    try {
+      await select(page, 0);
+      const network = await dropRefreshAfterQuestionWrite(page, operation, copy);
+      const rows = page.locator('[data-question-id]');
+      if (copy) {
+        await page.getByText('Duplikovat nebo přesunout otázku', { exact: true }).click();
+        await page.getByRole('button', { name: 'Duplikovat', exact: true }).click();
+      } else await rows.first().locator('.outline-question').press('Alt+ArrowDown');
+      await expect(page.locator('.round-editor-error')).toContainText(copy ? 'Změnu se nepodařilo ověřit' : 'Změny jsou uložené');
+      await expect(prompt(page)).toBeDisabled();
+      await expect(rows.first().locator('.outline-drag-handle')).toBeDisabled();
+      network.allowRefresh = true;
+      await page.getByRole('button', { name: 'Zkusit načíst znovu' }).click();
+      await expect(rows).toHaveCount(copy ? 3 : 2);
+      await expect(rows.first()).toHaveAttribute('data-question-id', copy ? 'a' : 'b');
+      await expect(prompt(page)).toBeEnabled();
+      expect(network.writes).toEqual([{ slideId: 'a', expectedRevision: 0 }]);
+      expect((await f.root.get()).data()).toMatchObject({ revision: 1, questionCount: copy ? 3 : 2 });
+    } finally { await f.identity.dispose(); }
+  });
+}
 
 test('an acknowledged save offers a read-only refresh retry after the editor read drops', async ({ page }) => {
   const f = await fixture(page);
