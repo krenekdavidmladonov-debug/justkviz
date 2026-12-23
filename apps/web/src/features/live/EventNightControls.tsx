@@ -92,7 +92,6 @@ export function EventNightControls({ session, slides, navigation }: Props) {
     if (!show) return;
     await perform(async () => {
       assertResultIntent(current.current, preview?.sessionRevision ?? current.current.revision, intent);
-      show.stopAudio();
       const result = await show.execute((latest, revision) => {
         assertResultIntent(latest, preview?.sessionRevision ?? revision, intent);
         if (preview && revision !== preview.sessionRevision) {
@@ -141,7 +140,6 @@ export function EventNightControls({ session, slides, navigation }: Props) {
     setIncomplete(null);
     setWinnerVersion(null);
     await perform(async () => {
-      show.stopAudio();
       const preview = (await httpsCallable<unknown, ResultsPreview>(getFirebaseServices().functions, 'previewFinalResults')({ eventId: session.eventId, sessionId: session.sessionId })).data;
       if (!preview.complete) { setIncomplete(preview); return; }
       const result = await show.execute(() => httpsCallable<unknown, FinalResponse>(getFirebaseServices().functions, 'controlFinalReveal')({
@@ -169,7 +167,7 @@ export function EventNightControls({ session, slides, navigation }: Props) {
           // slide, never back into an arbitrary question beneath the show.
           await perform(async () => {
             if (!show) return;
-            setWinnerVersion(null); show.stopAudio();
+            setWinnerVersion(null);
             const closing = [...slides].reverse().find(slide => slide.kind.toLowerCase() === 'end' && !slide.hidden);
             await show.execute((latest, revision) => {
               // A delayed report can hold this gesture in the queue while

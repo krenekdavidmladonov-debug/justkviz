@@ -42,7 +42,6 @@ interface LiveModeratorViewProps {
   readonly pendingAction: LivePendingAction | null;
   readonly error: HumanErrorValue | null;
   readonly projectorOpened: boolean;
-  readonly audioSuppressed?: boolean;
   readonly eventControls?: ReactNode;
   readonly diagnostics?: ReactNode;
   readonly mediaAlerts?: ReactNode;
@@ -89,7 +88,6 @@ export function LiveModeratorView({
   pendingAction,
   error,
   projectorOpened,
-  audioSuppressed = false,
   eventControls,
   diagnostics,
   mediaAlerts,
@@ -262,7 +260,7 @@ export function LiveModeratorView({
               </div>
               {session.answerRevealed && originalYoutubeSource(presentedSlide) && onPlayOriginal && <button type="button" className="secondary-button" disabled={pending || ended} onClick={onPlayOriginal}>Přehrát celé původní video z YouTube</button>}
               {session.mediaPlaybackMode === 'original' && <p className="field-help">Celé původní video · přetáčení je dostupné přímo v přehrávači projektoru. Play spustí znovu připravenou ukázku.</p>}
-              {isAudioSlide(presentedSlide) && session.presentationMode === 'slide' && !session.mediaPlaybackMode && source && !audioSuppressed && (
+              {isAudioSlide(presentedSlide) && session.presentationMode === 'slide' && !session.mediaPlaybackMode && source && (
                 <MediaPlayer
                   source={source}
                   command={session.mediaCommand}

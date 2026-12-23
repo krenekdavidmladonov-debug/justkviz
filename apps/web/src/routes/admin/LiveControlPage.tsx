@@ -3,7 +3,6 @@ import { EventNightControls, type EventNightNavigation } from '../../features/li
 import { visibleSlidePosition } from '@filmovy-kviz/quiz-domain';
 import { FirebaseError } from 'firebase/app';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { doc, runTransaction } from 'firebase/firestore';
 import { Link, useLocation, useParams } from 'react-router-dom';
 
 import { useAuth } from '../../auth/AuthProvider';
@@ -28,8 +27,8 @@ import { LocalMediaBackupControl } from '../../features/live/LocalMediaBackupCon
 import { localEventMediaAvailable } from '../../features/events/localEventMediaApi';
 import { LiveLatencyCapture, latencyEnabled, latencyNow, openLatencyChannel, type LatencyAction, type LatencyTrace } from '../../features/live/liveLatency';
 import { LiveMutationQueue } from '../../features/live/mutationQueue';
-import { isAudioSlide, recapQuestionChoices } from '../../features/live/livePresentation';
-import { broadcastPublicState, openProjectorChannel, parseProjectorChannelMessage, type ProjectorChannel } from '../../features/live/projectorChannel';
+import { recapQuestionChoices } from '../../features/live/livePresentation';
+import { broadcastPublicState, openProjectorChannel, parseProjectorChannelMessage } from '../../features/live/projectorChannel';
 import { openOrFocusProjector, projectorPopupBlockedMessage } from '../../features/live/projectorWindow';
 import { subscribeLiveControl, subscribeLiveControlSlides, subscribePublicLiveState } from '../../features/live/liveRepository';
 import type { LiveActionResponse, LiveControlSlide, LiveControlState, PublicLiveState } from '../../features/live/types';
@@ -37,10 +36,7 @@ import { indexSlidesByPosition } from '../../features/presentation/performance';
 import type { MediaDiagnosticSignal, MediaDiagnosticTarget } from '../../features/presentation/mediaDiagnostics';
 import { QuizLoading } from '../../features/quizzes/QuizLoading';
 import { HumanError, type HumanErrorValue } from '../../ui/HumanError';
-import { ShowCommandContext, type RevisionedResult, type ShowAudioCue } from '../../features/live/ShowCommandContext';
-import type { ShowAudioController } from '../../features/show-audio/controller';
-import { getFirebaseFirestore } from '../../services/firebase/firestore';
-import { mapLiveControlState } from '../../features/live/liveMappers';
+import { ShowCommandContext } from '../../features/live/ShowCommandContext';
 import '../../features/live/show-control.css';
 
 type PendingObservation = Omit<LiveDiagnosticObservation, 'position' | 'reason'> & { reason: MediaDiagnosticSignal };
@@ -120,20 +116,11 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
   const [pendingAction, setPendingAction] = useState<LivePendingAction | null>(null);
   const [error, setError] = useState<HumanErrorValue | null>(null);
   const [projectorOpened, setProjectorOpened] = useState(false);
-  const showEnabled = true;
   const eventNavigation = useRef<EventNightNavigation | null>(null);
   const [queueCount, setQueueCount] = useState(0);
-  const [audioSuppressed, setAudioSuppressed] = useState(false);
-  const suppressedAudioGeneration = useRef<{ sessionId: string; generation: number } | null>(null);
-  const questionAudioPending = useRef(false);
-  const audioController = useRef<ShowAudioController | null>(null);
-  const audioRevision = useRef<number | null>(null);
-  const remoteMediaActive = useRef(false);
-  const automaticAudioPreparedAt = useRef(0);
   const sessionRef = useRef<LiveControlState | null>(null);
   const mounted = useRef(false);
   const navigationInFlight = useRef(false);
-  const channelRef = useRef<ProjectorChannel | undefined>(undefined);
   const operationIdRef = useRef(0);
   const confirmedRevisionRef = useRef(-1);
   const mutationQueueRef = useRef(new LiveMutationQueue());
@@ -156,8 +143,6 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
   useEffect(() => {
     const generation = ++accessGenerationRef.current;
     const invalidate = () => {
-      audioController.current?.stopImmediate(); audioRevision.current = null;
-      suppressedAudioGeneration.current = null; questionAudioPending.current = false;
       accessGenerationRef.current++; operationIdRef.current++; sessionRef.current = null;
       confirmedRevisionRef.current = -1; mutationQueueRef.current = new LiveMutationQueue();
       navigationInFlight.current = false;
@@ -176,11 +161,6 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
       if (generation !== accessGenerationRef.current) return;
       const previousGeneration = sessionRef.current?.mediaGeneration;
       sessionRef.current = value;
-      const suppressed = suppressedAudioGeneration.current;
-      if (!value || suppressed?.sessionId !== value.sessionId || suppressed.generation !== value.mediaGeneration) {
-        suppressedAudioGeneration.current = null; setAudioSuppressed(false);
-        if (value && ['preparing', 'playing', 'ready'].includes(value.mediaPlaybackState)) stopShowAudio();
-      }
       if (value) {
         confirmedRevisionRef.current = Math.max(confirmedRevisionRef.current, value.revision);
         if (value.mediaGeneration !== previousGeneration) setActiveMediaObservations([]);
@@ -226,7 +206,6 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
     if (!sessionId) return;
     setPublicReadFailed(false);
     const channel = openProjectorChannel(sessionId);
-    channelRef.current = channel;
     if (channel) {
       channel.setMessageHandler((data) => {
         const message = parseProjectorChannelMessage(data);
@@ -245,7 +224,7 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
       setPublicState(value);
       if (value) broadcastPublicState(channel, value);
     }, () => { setPublicReadFailed(true); setPublicState(null); });
-    return () => { unsubscribe(); channel?.close(); channelRef.current = undefined; };
+    return () => { unsubscribe(); channel?.close(); };
   }, [sessionId]);
 
   function receiveMediaObservation(
@@ -293,43 +272,6 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
     ? `${window.location.origin}/projector/${encodeURIComponent(sessionId)}?${new URLSearchParams({...(measure?{latency:'1'}:{}),...(new URLSearchParams(routeSearch).get('backupPilot')==='1'?{backupPilot:'1'}:{imageBackup:'3'})})}`
     : '', [sessionId, measure, routeSearch]);
 
-  useEffect(() => {
-    if (audioRevision.current !== null && session?.revision !== audioRevision.current) stopShowAudio();
-    if (session?.status === 'ended') stopShowAudio();
-  }, [session?.revision, session?.status]);
-
-  function stopShowAudio() { audioController.current?.stopImmediate(); audioRevision.current = null; }
-  function prepareShowAudio() {
-    automaticAudioPreparedAt.current = performance.now();
-    const current = sessionRef.current;
-    // A server stop does not acknowledge a remote projector's physical video output.
-    remoteMediaActive.current = Boolean(current && ['playing', 'preparing', 'ready'].includes(current.mediaPlaybackState)
-      && (!isAudioSlide(presentedSlide) || current.presentationMode === 'recap' || Boolean(current.mediaPlaybackMode)));
-    suppressedAudioGeneration.current = current && !remoteMediaActive.current
-      ? { sessionId: current.sessionId, generation: current.mediaGeneration } : null;
-    setAudioSuppressed(true);
-    return audioController.current?.prepareGesture() ?? -1;
-  }
-  async function playShowAudio(cue: ShowAudioCue, result: RevisionedResult, ticket: number) {
-    const controller = audioController.current, generation = accessGenerationRef.current;
-    const deadline = automaticAudioPreparedAt.current + 3000;
-    if (!controller || result.replayed || ticket < 0 || remoteMediaActive.current || !sessionId) return;
-    try {
-      const db = getFirebaseFirestore();
-      const snapshot = await runTransaction(db, transaction => transaction.get(doc(db, 'sessions', sessionId)));
-      const fresh = snapshot.exists() ? mapLiveControlState(snapshot.id, snapshot.data()) : null;
-      const valid = () => generation === accessGenerationRef.current && controller === audioController.current
-        && performance.now() <= deadline && navigator.onLine && sessionRef.current?.sessionId === sessionId
-        && sessionRef.current.revision <= result.revision;
-      if (!valid() || fresh?.revision !== result.revision || fresh.status !== 'active'
-        || (cue !== 'intro' && (!result.showCue || fresh.showCue?.id !== result.showCue.id))
-        || (cue === 'interim' ? !fresh.interimResults : cue !== 'intro' && !fresh.finalReveal?.visible)
-        || (result.versionId && result.versionId !== (cue === 'interim' ? fresh.interimResults?.versionId : fresh.finalReveal?.versionId))) return;
-      audioRevision.current = result.revision;
-      await controller.playCue(cue, ticket, valid);
-    } catch { /* Visual publication succeeded. Manual audio remains available after reconnect. */ }
-  }
-
   function enqueueMutation<T extends { revision: number } | undefined>(
     action: (current: LiveControlState) => Promise<T>,
   ): Promise<T> {
@@ -370,10 +312,6 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
     if (!sessionId || !isCurrentSession(generation)) return;
     const measuredActions: readonly LivePendingAction[] = ['next', 'previous', 'jump', 'recap', 'play', 'replay'];
     const traceId = measure && measuredActions.includes(actionName) ? latency.begin(actionName as LatencyAction, acceptedAt) : undefined;
-    stopShowAudio();
-    if (actionName === 'play' || actionName === 'replay') {
-      questionAudioPending.current = true; suppressedAudioGeneration.current = null; setAudioSuppressed(false);
-    }
     const operationId = operationIdRef.current + 1;
     operationIdRef.current = operationId;
     setPendingAction(actionName);
@@ -388,7 +326,7 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
       if (traceId !== undefined) latency.settle(traceId);
       if (isCurrentSession(generation) && operationIdRef.current === operationId) setError(operationError(actionError));
     } finally {
-      if (isCurrentSession(generation) && operationIdRef.current === operationId) { questionAudioPending.current = false; setPendingAction(null); }
+      if (isCurrentSession(generation) && operationIdRef.current === operationId) setPendingAction(null);
     }
   }
 
@@ -493,9 +431,8 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
 
   return (
     <ShowCommandContext.Provider value={{
-      busy: queueCount > 0 || pendingAction !== null, enabled: showEnabled,
+      busy: queueCount > 0 || pendingAction !== null,
       execute: action => enqueueMutation(current => action(current, Math.max(current.revision, confirmedRevisionRef.current))),
-      prepareAudio: prepareShowAudio, playAudio: playShowAudio, stopAudio: stopShowAudio,
     }}>
     <SnapshotMediaContext.Provider value={session.snapshotId}>
     <LiveModeratorView
@@ -506,7 +443,6 @@ function LiveSessionControl({ sessionId, routeSearch }: { readonly sessionId: st
       presentedSlide={presentedSlide}
       recapChoices={recap}
       pendingAction={pendingAction ?? (queueCount > 0 ? 'show' : null)}
-      audioSuppressed={audioSuppressed}
       error={detailedMediaError ? null : error}
       projectorOpened={projectorOpened}
       onOpenProjector={openProjector}

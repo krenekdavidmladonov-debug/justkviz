@@ -20,7 +20,7 @@ const navigation = createRef<EventNightNavigation>();
 const slides: LiveControlSlide[] = ['recap', 'end'].map((kind, index) => ({ id: 's' + index, position: index + 1, kind, isQuestion: false, title: '', text: '', options: [], media: [], presentation: {} }));
 async function render(patch: Partial<LiveControlState> = {}, sourceSlides: readonly LiveControlSlide[] = slides, busy: boolean | null = false, execute?: ShowCommandCoordinator['execute'], onCommit?: () => void) {
   state = { ...state, ...patch };
-  const coordinator: ShowCommandCoordinator | null = busy === null ? null : { busy, enabled: true, execute: execute ?? (action => action(state, state.revision)), prepareAudio: () => 0, playAudio: async () => {}, stopAudio: vi.fn() };
+  const coordinator: ShowCommandCoordinator | null = busy === null ? null : { busy, execute: execute ?? (action => action(state, state.revision)) };
   await act(async () => root.render(<ShowCommandContext.Provider value={coordinator}><React.Profiler id="event-night" onRender={() => onCommit?.()}><EventNightControls session={state} slides={sourceSlides} navigation={navigation} /></React.Profiler></ShowCommandContext.Provider>));
 }
 beforeEach(async () => {
