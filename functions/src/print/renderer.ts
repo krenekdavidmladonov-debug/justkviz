@@ -265,13 +265,18 @@ const PANEL_TINT = rgb(1, .972, .88);
 const PANEL_GRAY = rgb(.955, .955, .955);
 type Round = PrintEvent['quiz']['rounds'][number];
 interface PanelBlock {
-  round: Round;
+  roundNumber: number;
+  heading: string[];
+  headingHeight: number;
   columns: number;
   fontSize: number;
   height: number;
   questions: Array<{ question: PrintQuestion; height: number; answerLines?: string[] }>;
 }
 interface PanelPlan { blocks: PanelBlock[]; reserve?: boolean }
+type PanelHeader = ReturnType<typeof panelHeaderParts>;
+interface Sheet { panel: PanelPlan; header: PanelHeader; label: string }
+interface SheetLayout { organizer: boolean; compact: boolean; headerHeight: number; footer: string[] }
 
 function panelColor(layout: Layout, color: RGB): RGB {
   if (!layout.grayscale) return color;
@@ -279,20 +284,12 @@ function panelColor(layout: Layout, color: RGB): RGB {
   return rgb(gray, gray, gray);
 }
 
-function panelFooterLines(layout: Layout, event: PrintEvent): string[] {
-  return wrapText(event.quiz.printTemplate?.footer ?? 'JustKvíz / Prostor pro vaše znalosti', layout.fonts.regular, 8, PANEL_CONTENT - 80);
-}
-
-function panelBottom(layout: Layout, event: PrintEvent): number {
-  return PANEL_MARGIN + panelFooterLines(layout, event).length * 11 + 16;
-}
-
 function panelHeaderParts(layout: Layout, event: PrintEvent, team: PrintTeam | undefined, organizer = false) {
   const template = event.quiz.printTemplate ?? {};
   const customText = template.logoText && template.logoText !== brand.name ? template.logoText : undefined;
   const brandLines = template.showLogo === false || layout.logo || !customText ? [] : wrapText(customText, layout.fonts.bold, 11, PANEL_CONTENT - 34);
   const eventLines = wrapText(template.title ? `${event.title} / ${template.title}` : event.title, layout.fonts.regular, 8.5, PANEL_CONTENT);
-  const teamLines = team ? wrapText(team.name, layout.fonts.bold, 10, PANEL_CONTENT - 100) : [''];
+  const teamLines = team ? wrapText(team.name, layout.fonts.bold, 10, PANEL_CONTENT - 100) : [];
   // The mandatory response legend already covers default player instructions.
   // Keep authored instructions, while avoiding redundant copy in the small header.
   const instructionText = organizer ? (template.instructions ? 'Kontrolní zápisy podle připraveného kvízu.' : '')
@@ -302,14 +299,6 @@ function panelHeaderParts(layout: Layout, event: PrintEvent, team: PrintTeam | u
   const teamHeight = organizer ? 0 : Math.max(31, teamLines.length * 13 + 13);
   const height = logoHeight + 24 + eventLines.length * 11 + 7 + (organizer ? 0 : teamHeight + 9) + instructions.length * 10 + (instructions.length ? 7 : 0) + (organizer ? 0 : 17);
   return { brandLines, eventLines, teamLines, instructions, logoHeight, teamHeight, height };
-}
-
-function panelRoundLines(layout: Layout, round: Round): string[] {
-  return wrapText(round.title, layout.fonts.bold, 9.5, PANEL_CONTENT - 74);
-}
-
-function panelRoundHeight(layout: Layout, round: Round): number {
-  return Math.max(28, panelRoundLines(layout, round).length * 12 + 10) + 5;
 }
 
 function validateResponse(question: PrintQuestion): void {
@@ -323,7 +312,8 @@ function validateResponse(question: PrintQuestion): void {
 
 function fitRound(layout: Layout, round: Round, availableHeight: number, organizer: boolean, compact: boolean): PanelBlock {
   round.questions.forEach(validateResponse);
-  const headingHeight = panelRoundHeight(layout, round);
+  const heading = wrapText(round.title, layout.fonts.bold, 9.5, PANEL_CONTENT - 74);
+  const headingHeight = Math.max(28, heading.length * 12 + 10) + 5;
   // A round is indivisible. Prefer roomy full-width rows, then a denser font,
   // then two columns; never create an unexpected second side of a team sheet.
   for (const columns of [1, 2]) {
@@ -339,41 +329,36 @@ function fitRound(layout: Layout, round: Round, availableHeight: number, organiz
       const rowsPerColumn = Math.ceil(questions.length / columns);
       const columnHeights = Array.from({ length: columns }, (_, column) => questions.slice(column * rowsPerColumn, (column + 1) * rowsPerColumn).reduce((sum, question) => sum + question.height, 0));
       const height = headingHeight + Math.max(0, ...columnHeights);
-      if (height <= availableHeight) return { round, columns, fontSize, height, questions };
+      if (height <= availableHeight) return { roundNumber: round.number, heading, headingHeight, columns, fontSize, height, questions };
     }
   }
   throw new PrintCenterError(422, 'layout-limit', `Kolo ${round.number} se nevejde na jednu stranu poloviny A4 při čitelném písmu. Zkraťte záhlaví nebo odpovědi, případně rozdělte kolo v kvízu.`);
 }
 
-function planPanels(layout: Layout, event: PrintEvent, headerHeight: number, organizer: boolean): PanelPlan[] {
-  const compact = event.quiz.printTemplate?.layout === 'compact';
-  const top = PAGE.width - PANEL_MARGIN - headerHeight - (organizer ? 29 : 0);
-  const bottom = panelBottom(layout, event);
+function planPanels(layout: Layout, event: PrintEvent, { compact, organizer }: SheetLayout, available: number): PanelPlan[] {
   const plans: PanelPlan[] = [];
-  let plan: PanelPlan = { blocks: [] };
-  let y = top;
-  const nextPanel = (): void => {
-    checkDeadline(layout);
-    plan = { blocks: [] };
-    plans.push(plan);
-    y = top;
-  };
+  let remaining = 0;
   for (const round of event.quiz.questionBlocks ?? event.quiz.rounds) {
     if (!round.questions.length) continue;
-    let block = fitRound(layout, round, top - bottom, organizer, compact);
-    if (compact && plan.blocks.length && y - block.height < bottom) {
-      try { block = fitRound(layout, round, y - bottom, organizer, compact); }
+    let block = fitRound(layout, round, available, organizer, compact);
+    let plan = plans.at(-1);
+    if (compact && plan && block.height > remaining) {
+      try { block = fitRound(layout, round, remaining, organizer, compact); }
       catch (error) { if (!(error instanceof PrintCenterError) || error.code !== 'layout-limit') throw error; }
     }
-    if (!compact || !plan.blocks.length || y - block.height < bottom) nextPanel();
+    if (!compact || !plan || block.height > remaining) {
+      checkDeadline(layout);
+      plan = { blocks: [] };
+      plans.push(plan);
+      remaining = available;
+    }
     plan.blocks.push(block);
-    y -= block.height + (compact ? 9 : 12);
+    remaining -= block.height + (compact ? 9 : 12);
   }
-  return plans.filter(panel => panel.blocks.length > 0);
+  return plans;
 }
 
-function drawPanelHeader(layout: Layout, event: PrintEvent, x: number, team: PrintTeam | undefined, organizer: boolean, reserve: boolean): void {
-  const parts = panelHeaderParts(layout, event, team, organizer);
+function drawPanelHeader(layout: Layout, parts: PanelHeader, x: number, organizer: boolean, reserve = false): void {
   let y = PAGE.width - PANEL_MARGIN;
   const text = (value: string, dx: number, dy: number, size = 8, bold = false, color = INK) => drawText(layout, value, x + dx, dy, size, bold, color);
   if (parts.logoHeight) {
@@ -394,7 +379,7 @@ function drawPanelHeader(layout: Layout, event: PrintEvent, x: number, team: Pri
     layout.page.drawRectangle({ x, y: y - parts.teamHeight, width: PANEL_CONTENT, height: parts.teamHeight, color: layout.grayscale ? PANEL_GRAY : PANEL_TINT });
     layout.page.drawRectangle({ x, y: y - parts.teamHeight, width: 3, height: parts.teamHeight, color: layout.accent });
     text('TÝM', 10, y - 18, 8, true, MUTED);
-    if (team) parts.teamLines.forEach((line, index) => text(line, 42, y - 18 - index * 13, 10, true, NAVY));
+    if (parts.teamLines.length) parts.teamLines.forEach((line, index) => text(line, 42, y - 18 - index * 13, 10, true, NAVY));
     else {
       if (reserve) text('REZERVNÍ ARCH', 42, y - 11, 8, true, MUTED);
       layout.page.drawLine({ start: { x: x + 42, y: y - 25 }, end: { x: x + PANEL_CONTENT - 64, y: y - 25 }, thickness: .65, color: RULE });
@@ -410,10 +395,10 @@ function drawPanelHeader(layout: Layout, event: PrintEvent, x: number, team: Pri
   }
 }
 
-function drawPanel(layout: Layout, event: PrintEvent, panel: PanelPlan, side: number, team: PrintTeam | undefined, headerHeight: number, index: number, total: number, organizer: boolean, reserve = false): void {
+function drawPanel(layout: Layout, { organizer, compact, headerHeight, footer }: SheetLayout, { panel, header, label }: Sheet, side: number): void {
   const x = side * PANEL_WIDTH + PANEL_MARGIN;
   const text = (value: string, dx: number, y: number, size = 8, bold = false, color = INK) => drawText(layout, value, x + dx, y, size, bold, color);
-  drawPanelHeader(layout, event, x, team, organizer, reserve);
+  drawPanelHeader(layout, header, x, organizer, panel.reserve);
   let y = PAGE.width - PANEL_MARGIN - headerHeight;
   if (organizer) {
     layout.page.drawRectangle({ x, y: y - 22, width: PANEL_CONTENT, height: 25, color: panelColor(layout, NAVY) });
@@ -422,11 +407,11 @@ function drawPanel(layout: Layout, event: PrintEvent, panel: PanelPlan, side: nu
     y -= 29;
   }
   for (const block of panel.blocks) {
-    const height = panelRoundHeight(layout, block.round);
+    const height = block.headingHeight;
     layout.page.drawRectangle({ x, y: y - height + 5, width: PANEL_CONTENT, height: height - 5, color: layout.grayscale ? PANEL_GRAY : rgb(.94, .953, .972) });
     layout.page.drawRectangle({ x, y: y - height + 5, width: 3, height: height - 5, color: layout.accent });
-    text(panel.reserve ? 'KOLO' : 'KOLO ' + String(block.round.number).padStart(2, '0'), 10, y - 16, 9, true, NAVY);
-    panelRoundLines(layout, block.round).forEach((line, lineIndex) => text(line, 74, y - 16 - lineIndex * 12, 9.5, true, NAVY));
+    text(panel.reserve ? 'KOLO' : 'KOLO ' + String(block.roundNumber).padStart(2, '0'), 10, y - 16, 9, true, NAVY);
+    block.heading.forEach((line, lineIndex) => text(line, 74, y - 16 - lineIndex * 12, 9.5, true, NAVY));
     y -= height;
     const rowTop = y;
     const columnWidth = (PANEL_CONTENT - (block.columns - 1) * 16) / block.columns;
@@ -455,13 +440,11 @@ function drawPanel(layout: Layout, event: PrintEvent, panel: PanelPlan, side: nu
       }
       y -= rowHeight;
     }
-    y = rowTop - (block.height - height) - (event.quiz.printTemplate?.layout === 'compact' ? 9 : 12);
+    y = rowTop - (block.height - height) - (compact ? 9 : 12);
   }
-  const lines = panelFooterLines(layout, event);
-  const top = PANEL_MARGIN + lines.length * 11;
+  const top = PANEL_MARGIN + footer.length * 11;
   layout.page.drawLine({ start: { x, y: top + 6 }, end: { x: x + PANEL_CONTENT, y: top + 6 }, thickness: .5, color: RULE });
-  lines.forEach((line, lineIndex) => text(line, 0, top - 9 - lineIndex * 11, 8, false, MUTED));
-  const label = `Strana ${index + 1} / ${total}`;
+  footer.forEach((line, lineIndex) => text(line, 0, top - 9 - lineIndex * 11, 8, false, MUTED));
   text(label, PANEL_CONTENT - textWidth(label, layout.fonts.regular, 8), PANEL_MARGIN, 8, false, MUTED);
 }
 
@@ -469,36 +452,36 @@ function renderPairedSheets(layout: Layout, event: PrintEvent, options: PrintOpt
   const organizer = options.artifactType === 'organizer-sheets';
   const teams: Array<PrintTeam | undefined> = options.artifactType === 'team-sheets' && options.mode !== 'generic' ? options.teams : [undefined];
   if (!teams.length) throw new PrintCenterError(409, 'missing-teams', 'Akce zatím nemá žádné přijaté týmy. Použijte prázdný odpovědní arch.');
-  const headerHeight = Math.max(...teams.map(team => panelHeaderParts(layout, event, team, organizer).height), panelHeaderParts(layout, event, undefined, organizer).height);
-  const panels = planPanels(layout, event, headerHeight, organizer);
-  interface Sheet { panel: PanelPlan; team?: PrintTeam; index: number; total: number }
+  const blank = panelHeaderParts(layout, event, undefined, organizer);
+  const headers = teams.map(team => team ? panelHeaderParts(layout, event, team, organizer) : blank);
+  const headerHeight = Math.max(blank.height, ...headers.map(header => header.height));
+  const compact = event.quiz.printTemplate?.layout === 'compact';
+  const footer = wrapText(event.quiz.printTemplate?.footer ?? 'JustKvíz / Prostor pro vaše znalosti', layout.fonts.regular, 8, PANEL_CONTENT - 80);
+  const format = { organizer, compact, headerHeight, footer };
+  const available = PAGE.width - PANEL_MARGIN - headerHeight - (organizer ? 29 : 0) - (PANEL_MARGIN + footer.length * 11 + 16);
+  const panels = planPanels(layout, event, format, available);
   const sheets: Sheet[] = [];
   const duplicate = organizer || options.artifactType === 'team-sheets' && options.mode !== 'all';
-  if (duplicate) {
+  const copies = duplicate ? [headers[0]!, headers[0]!] : headers;
+  // Pair matching panels. An odd last team continues on the other half of the page.
+  for (let i = 0; i < copies.length; i += 2) {
+    const pair = copies.slice(i, i + 2);
     panels.forEach((panel, index) => {
-      const sheet = { panel, team: teams[0], index, total: panels.length };
-      sheets.push(sheet, sheet);
+      for (const header of pair) sheets.push({ panel, header, label: `Strana ${index + 1} / ${panels.length}` });
     });
-  } else {
-    // Keep corresponding round panels together, while packing an odd final team
-    // into the next panel rather than making a reserve copy for every round.
-    for (let teamIndex = 0; teamIndex < teams.length; teamIndex += 2) {
-      panels.forEach((panel, index) => {
-        sheets.push({ panel, team: teams[teamIndex], index, total: panels.length });
-        if (teams[teamIndex + 1]) sheets.push({ panel, team: teams[teamIndex + 1], index, total: panels.length });
-      });
-    }
+  }
+  if (!duplicate) {
     const round: Round = {
       number: 0, title: '_______________________________',
       questions: Array.from({ length: Math.max(...event.quiz.rounds.map(round => round.questions.length)) }, (_, index) => ({ number: index + 1, kind: 'free', answerMode: 'open', answer: '' })),
     };
-    const reserveBlock = fitRound(layout, round, PAGE.width - PANEL_MARGIN - headerHeight - panelBottom(layout, event), false, event.quiz.printTemplate?.layout === 'compact');
-    sheets.push({ panel: { blocks: [reserveBlock], reserve: true }, index: 0, total: 1 });
+    const reserveBlock = fitRound(layout, round, available, false, compact);
+    sheets.push({ panel: { blocks: [reserveBlock], reserve: true }, header: blank, label: 'Strana 1 / 1' });
   }
   for (let offset = 0; offset < sheets.length; offset += 2) {
     addPage(layout, true);
     layout.page.drawLine({ start: { x: PANEL_WIDTH, y: 12 }, end: { x: PANEL_WIDTH, y: PAGE.width - 12 }, thickness: .5, color: RULE, dashArray: [4, 5] });
-    sheets.slice(offset, offset + 2).forEach((sheet, side) => drawPanel(layout, event, sheet.panel, side, sheet.team, headerHeight, sheet.index, sheet.total, organizer, sheet.panel.reserve));
+    sheets.slice(offset, offset + 2).forEach((sheet, side) => drawPanel(layout, format, sheet, side));
   }
 }
 
