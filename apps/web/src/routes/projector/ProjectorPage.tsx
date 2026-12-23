@@ -83,12 +83,18 @@ export function ProjectorPage() {
     const connect = () => {
       const current = detach();
       const show = (value: PublicLiveState | null) => { if (current === generation) accept(value); };
-      const failed = () => { if (current === generation) clear(); };
+      const failed = (error?: Error & { code?: string }) => {
+        if (current !== generation) return;
+        if (error?.code === 'permission-denied') return disconnect();
+        clear();
+        timer = window.setTimeout(connect, 9_500);
+      };
       const renewing = accepted.current !== null;
       if (renewing) timer = window.setTimeout(restart, 3_000);
       const ready = renewing ? waitForMediaReads(sessionId) : Promise.resolve(restarting);
       void ready.then(() => {
         if (current !== generation || !navigator.onLine) return;
+        if (!renewing) timer = window.setTimeout(connect, 9_500);
         unsubscribe = subscribePublicLiveState(sessionId, show, failed, renewing);
       }).catch(failed);
     };
