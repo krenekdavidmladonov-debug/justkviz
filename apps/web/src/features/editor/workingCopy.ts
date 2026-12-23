@@ -54,6 +54,7 @@ function applyChanges(quiz: EditorQuiz, changes: readonly PendingEditorEntry[]) 
 }
 
 interface SaveOperations {
+  readonly signal?: AbortSignal;
   updateSlide(quizId: string, revision: number, slide: EditorSlide): Promise<EditorMutationResponse>;
   createSlide(quizId: string, revision: number, position: number, slide: EditorSlide, scope?: 'quiz' | 'first-round', roundId?: string): Promise<EditorMutationResponse>;
   updateRound(quizId: string, revision: number, roundId: string, title: string): Promise<EditorMutationResponse>;
@@ -75,6 +76,7 @@ export async function saveEditorEntries(base: EditorQuiz, pending: EditorEntries
         const roundId = entry.pendingCreate?.semanticKey.startsWith('round:') ? entry.roundId : entry.draft.roundId;
         const scope = entry.pendingCreate?.semanticKey.startsWith('system:') ? 'quiz'
           : entry.draft.isQuestion && !roundId && quiz.roundCount === 0 ? 'first-round' : undefined;
+        operations.signal?.throwIfAborted();
         const result = entry.pendingCreate === null
           ? await operations.updateSlide(quiz.id, quiz.revision, entry.draft)
           : await operations.createSlide(quiz.id, quiz.revision, entry.pendingCreate.position, entry.draft, scope, roundId);
@@ -86,6 +88,7 @@ export async function saveEditorEntries(base: EditorQuiz, pending: EditorEntries
         remaining[key] = entry;
       }
       if (entry.dirtyRound && entry.roundId !== undefined) {
+        operations.signal?.throwIfAborted();
         const result = await operations.updateRound(quiz.id, quiz.revision, entry.roundId, entry.roundTitle.trim());
         applied.push(entry);
         quiz = { ...quiz, ...result, id: quiz.id };
@@ -94,6 +97,7 @@ export async function saveEditorEntries(base: EditorQuiz, pending: EditorEntries
       if (!entry.dirtySlide && !entry.dirtyRound) delete remaining[key];
     }
     if (metadata !== null) {
+      operations.signal?.throwIfAborted();
       const result = await operations.updateMetadata(quiz.id, quiz.revision, metadata.title.trim(), metadata.description, metadata.appearance, metadata.defaultDesign, metadata.resultTemplates, metadata.printTemplate);
       quiz = { ...quiz, ...result, title: metadata.title.trim(), description: metadata.description, defaultAppearance: metadata.appearance, ...(metadata.defaultDesign === undefined ? {} : { defaultDesign: metadata.defaultDesign }), ...(metadata.resultTemplates === undefined ? {} : { resultTemplates: metadata.resultTemplates }), ...(metadata.printTemplate === undefined ? {} : { printTemplate: metadata.printTemplate }) };
       metadataPending = false;

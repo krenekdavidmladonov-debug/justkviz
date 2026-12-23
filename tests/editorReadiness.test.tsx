@@ -70,6 +70,20 @@ async function setText(field: string, value: string) {
   });
 }
 
+it('does not send remaining drafts after the editor closes during a save', async () => {
+  let finish!: (value: Awaited<ReturnType<typeof updateQuizSlide>>) => void;
+  vi.mocked(updateQuizSlide).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await render();
+  await setText('prompt', 'First change');
+  await act(async () => host.querySelectorAll<HTMLButtonElement>('.outline-question')[1]!.click());
+  await setText('prompt', 'Remaining change');
+  await act(async () => host.querySelector<HTMLButtonElement>('.round-editor-save .primary-button')!.click());
+  expect(updateQuizSlide).toHaveBeenCalledTimes(1);
+  await act(async () => root.render(null));
+  await act(async () => finish({ quizId: quiz.id, revision: 2, slideCount: 2, questionCount: 2, roundCount: 1 }));
+  expect(updateQuizSlide).toHaveBeenCalledTimes(1);
+});
+
 it('isolates the editor during a failed quiz switch and writes only to the retried quiz', async () => {
   const otherQuiz: EditorQuiz = { ...quiz, id: 'other', title: 'Druhý filmový večer', revision: 8 };
   let rejectOther!: (reason: Error) => void;

@@ -42,6 +42,14 @@ it('moves across rounds and positions with successive acknowledged revisions', a
   expect(moveQuizQuestionToRound).toHaveBeenCalledWith('quiz', 7, 'a', 'r2');
   expect(vi.mocked(reorderQuizQuestion).mock.calls).toEqual([['quiz', 8, 'a', -1], ['quiz', 9, 'a', -1]]);
 });
+it('stops a multi-step move when the editor closes during the first write', async () => {
+  const controller = new AbortController();
+  const move = moveOutlineQuestion(quiz, 'a', 'r2', 'c', controller.signal);
+  controller.abort();
+  await expect(move).rejects.toMatchObject({ name: 'AbortError' });
+  expect(moveQuizQuestionToRound).toHaveBeenCalledOnce();
+  expect(reorderQuizQuestion).not.toHaveBeenCalled();
+});
 it('moves down within a round and does not write for unchanged position', async () => {
   await moveOutlineQuestion(quiz, 'a', 'r1', 'b'); expect(reorderQuizQuestion).not.toHaveBeenCalled();
   await moveOutlineQuestion(quiz, 'a', 'r1'); expect(reorderQuizQuestion).toHaveBeenCalledWith('quiz', 7, 'a', 1);
