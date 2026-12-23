@@ -159,6 +159,7 @@ export async function prepareArtifact(root, head, sdk, { withFunctions, withRule
     let zip;
     if (withFunctions) {
       run(process.execPath, [tsc, '-p', 'functions/tsconfig.json'], source, env);
+      run(process.execPath, ['functions/bundle.mjs'], source, env);
       zip = await packageFunctions(source, directory, createRequire(cliPackage));
     }
     const cli = path.join(path.dirname(cliPackage), 'lib/bin/firebase.js');
