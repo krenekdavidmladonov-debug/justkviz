@@ -107,17 +107,19 @@ async function accessIn(transaction: Transaction, c: RefereeCredential, opening 
   if (!(grant.expiresAt instanceof Timestamp)) throw new HttpsError('failed-precondition', 'Platnost přístupu není správně nastavená. Požádejte organizátora o kontrolu.');
   if (grant.expiresAt.toMillis() <= Date.now()) throw deny('expired');
   const ref = db().doc('events/' + c.eventId);
-  // Only an opening write can pin the event version at commit instead of locking it.
-  const candidate = opening ? await ref.get() : undefined;
-  const first = candidate?.get('scoring.started') === false ? candidate : undefined;
-  const event = (first ?? await transaction.get(ref)).data();
-  if (!event) throw deny('event-closed');
-  // Delegated bearer access cannot outlive the issuer's current ability to grant scoring.
-  // Legacy grants retain their original issuer; rotation explicitly transfers issuance.
+  // A rotated grant uses its current issuer. Check membership in every transaction attempt.
   const issuerUid: unknown = grant.issuedBy ?? grant.createdBy;
-  if (typeof issuerUid !== 'string' || !issuerUid || issuerUid.includes('/')) throw deny('issuer-inactive');
-  const issuer = (await transaction.get(db().doc(`memberships/${issuerUid}`))).data() as Membership | undefined;
-  if (!issuer || issuer.uid !== issuerUid || issuer.status !== 'active'
+  const validIssuer = typeof issuerUid === 'string' && issuerUid.length > 0 && !issuerUid.includes('/');
+  const [snapshot, member] = await Promise.all([
+    opening ? ref.get() : transaction.get(ref),
+    validIssuer ? transaction.get(db().doc(`memberships/${issuerUid}`)) : undefined,
+  ]);
+  // Only an opening write can pin the event version at commit instead of locking it.
+  const first = opening && snapshot.get('scoring.started') === false;
+  const event = (!opening || first ? snapshot : await transaction.get(ref)).data();
+  if (!event) throw deny('event-closed');
+  const issuer = member?.data() as Membership | undefined;
+  if (!validIssuer || !issuer || issuer.uid !== issuerUid || issuer.status !== 'active'
     || !Array.isArray(issuer.permissions) || !issuer.permissions.includes('event.manage') || !issuer.permissions.includes('event.score')
     || !scopeAllows(issuer.events, c.eventId, issuerUid, event.createdBy)) throw deny('issuer-inactive');
   const identity = await getAuth().getUser(issuerUid).catch((error: unknown) => {
@@ -127,7 +129,7 @@ async function accessIn(transaction: Transaction, c: RefereeCredential, opening 
   if (!identity || identity.disabled || !identity.emailVerified) throw deny('issuer-inactive');
   if (!eventOperational(event) || !['ready', 'live', 'finalizing'].includes(event.lifecycleStatus as string)
     || (event.capabilityVersion ?? 0) !== (grant.capabilityVersion ?? 0)) throw deny('event-closed');
-  return { grant, event, startVersion: first?.updateTime };
+  return { grant, event, startVersion: first ? snapshot.updateTime : undefined };
 }
 function snapshotIn(event: Record<string, unknown>): string {
   if (!isObject(event.quizAssignment) || typeof event.quizAssignment.snapshotId !== 'string' || !event.quizAssignment.snapshotId) {
