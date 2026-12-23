@@ -41,7 +41,7 @@ function checkedMember(auth: AuthIdentity, snapshot: DocumentSnapshot, required:
   if (!required.every(p => hasPermission(member, p))) throw new HttpsError('permission-denied', 'K této činnosti nemáte oprávnění.');
   return member;
 }
-function assertScope(member: Membership, resource: Resource, createdBy: unknown) {
+export function assertScope(member: Membership, resource: Resource, createdBy: unknown) {
   const scope = resource.kind === 'quiz' ? member.quizzes : member.events;
   if (!scopeAllows(scope, resource.id, member.uid, createdBy)) throw new HttpsError('permission-denied', 'K tomuto obsahu nemáte přístup.');
 }

@@ -426,7 +426,7 @@ async function run() {
     invoke('duplicateQuizSlide', { quizId, slideId: 'slide-002', expectedRevision: 1 }),
   ]);
   assert.equal(duplicateRace.filter((result) => result.status === 'fulfilled').length, 1);
-  assert.equal(duplicateRace.filter((result) => result.status === 'rejected').length, 1);
+  assert.equal(duplicateRace.find(result => result.status === 'rejected').reason.code, 'functions/aborted');
   const duplicateResult = duplicateRace.find((result) => result.status === 'fulfilled').value;
   const duplicateId = duplicateResult.selectedSlideId;
   assert.equal(duplicateResult.revision, 2);

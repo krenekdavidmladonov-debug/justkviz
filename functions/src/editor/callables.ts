@@ -10,7 +10,7 @@ import {
   type Transaction,
 } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
-import { type AccessRead, accessActor, authorize, authorizeOperation, freshIdentity, securedOnCall, runAccessTransaction, grantCreatedResource, currentMembership } from '../access/authorization.js';
+import { type AccessRead, type AuthIdentity, accessActor, assertScope, membership, authorize, authorizeOperation, freshIdentity, securedOnCall, runAccessTransaction, grantCreatedResource, currentMembership } from '../access/authorization.js';
 import { preserveHiddenFields, protectPrivateMedia, protectSlideFields } from '../access/editor-fields.js';
 import { assertQuizActive } from '../quizzes/guards.js';
 import { driveRuntimeSecrets } from '../drive/runtime.js';
@@ -337,11 +337,12 @@ function writeQuizState(
   slides: readonly StoredEditorSlide[],
   actor: AdminActor,
   selectedSlideId: string | undefined,
+  precondition: FirebaseFirestore.Precondition = { exists: true },
 ): EditorQuizMutationResponse {
   const prepared = prepareSlides(slides);
   writeSlideDocuments(transaction, state, prepared);
   const summary = { revision: state.revision + 1, ...prepared.counts };
-  transaction.update(state.quizRef, { ...summary, updatedAt: Timestamp.now(), updatedBy: actor.uid });
+  transaction.update(state.quizRef, { ...summary, updatedAt: Timestamp.now(), updatedBy: actor.uid }, precondition);
   return { quizId: state.quizId, ...summary, selectedSlideId };
 }
 
@@ -629,10 +630,10 @@ export const createDuplicateQuizCallable = (materialize = materializeQuizCopyAss
 });
 export const duplicateQuiz = createDuplicateQuizCallable();
 
-function quizMutation(name: string, handler: (payload: unknown, actor: AdminActor, quizId: string) => Promise<EditorQuizMutationResponse>) {
+function quizMutation(name: string, handler: (payload: unknown, actor: AdminActor, quizId: string, auth: AuthIdentity) => Promise<EditorQuizMutationResponse>) {
   return securedOnCall(name, callableOptions, async request => {
     try {
-      return await handler(request.data, accessActor(request.auth), requiredId(request.data, 'quizId'));
+      return await handler(request.data, accessActor(request.auth), requiredId(request.data, 'quizId'), request.auth);
     } catch (error) {
       return mapError(error);
     }
@@ -808,12 +809,12 @@ export const createQuizSlide = quizMutation('createQuizSlide', (payload, actor, 
   });
 });
 
-export const duplicateQuizSlide = quizMutation('duplicateQuizSlide', (payload, actor, quizId) => {
+export const duplicateQuizSlide = quizMutation('duplicateQuizSlide', async (payload, actor, quizId, auth) => {
   const slideId = requiredId(payload, 'slideId');
   const revision = expectedRevision(payload);
   const quizRef = db.collection('quizzes').doc(quizId);
   const duplicateRef = quizRef.collection('slides').doc();
-  return editQuiz(quizId, revision, (transaction, state) => {
+  const copy = (transaction: Transaction, state: QuizState, precondition?: FirebaseFirestore.Precondition) => {
     if (state.slides.length >= maximumSlideCount) {
       throw new QuizEditorError('failed-precondition', 'Quiz reached the safe slide limit.');
     }
@@ -824,8 +825,24 @@ export const duplicateQuizSlide = quizMutation('duplicateQuizSlide', (payload, a
     const duplicate: StoredEditorSlide = { id: duplicateRef.id, data };
     const updated = [...state.slides];
     updated.splice(index + 1, 0, duplicate);
-    return writeQuizState(transaction, state, updated, actor, duplicateRef.id);
-  });
+    return writeQuizState(transaction, state, updated, actor, duplicateRef.id, precondition);
+  };
+  // Each slide mutation also updates the quiz. Pin that version at commit so
+  // competing copies don't both hold read locks on every slide they must write.
+  try {
+    return await db.runTransaction(async tx => {
+      const [member, snapshot] = await Promise.all([membership(auth, tx, ['quiz.edit']), quizRef.get()]);
+      const quiz = snapshot.data();
+      assertScope(member, { kind: 'quiz', id: quizId }, quiz?.createdBy);
+      assertQuizActive(quiz);
+      const state = await db.runTransaction(read => loadQuizState(read, quizId, revision, () => Promise.resolve(snapshot)),
+        { readOnly: true, readTime: snapshot.readTime });
+      return copy(tx, state, { lastUpdateTime: snapshot.updateTime! });
+    });
+  } catch (error) {
+    if (!isObject(error) || error.code !== 9) throw error;
+    return editQuiz(quizId, revision, copy);
+  }
 });
 
 export const deleteQuizSlide = quizMutation('deleteQuizSlide', (payload, actor, quizId) => {
