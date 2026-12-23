@@ -70,11 +70,6 @@ import '../../features/editor/editorWorkflow.css';
 
 type EditorPanel = 'structure' | 'content' | 'preview';
 
-interface PendingCreate {
-  readonly position: number;
-  readonly semanticKey: string;
-}
-
 interface PendingFixFocus {
   readonly selectionKey: string;
   readonly field: string;
@@ -264,7 +259,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     if (Object.keys(previous).length === keys.length && keys.every(key => previous[key] === entries[key])) return;
     parkedRef.current = entries; setParkedState(entries);
   }, []);
-  const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(null);
+  const [pendingCreate, setPendingCreate] = useState<PendingEditorEntry['pendingCreate']>(null);
   const [pendingSelection, setPendingSelection] = useState<string | null>(null);
   const [continueAfterSave, setContinueAfterSave] = useState(false);
   const [removeRound, setRemoveRound] = useState<SemanticRound | null>(null);
@@ -830,18 +825,25 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
   function changeTemplate(patch: ResultTemplate) {
     if (selectedTemplate) changeSettings({ resultTemplates: { ...resultTemplates, [selectedTemplate]: { ...template, ...patch } } });
   }
+  const isRound = selectedKey.startsWith('round:');
+  const fieldsDisabled = editingDisabled || saving;
+  const actionsDisabled = fieldsDisabled || uploading;
+  function changeDraft(value: EditorSlide) {
+    setDraft(value);
+    setDirtySlide(true);
+  }
   const inheritedRound = selectedRound === undefined ? undefined : (parked[`round:${selectedRound.id}`]?.draft ?? selectedRound.settingsSlide)?.design;
-  const inheritedDesign = resolveSlideDesign(defaultDesign, selectedKey.startsWith('round:') ? undefined : inheritedRound);
+  const inheritedDesign = resolveSlideDesign(defaultDesign, isRound ? undefined : inheritedRound);
   const previewBase = selectedTemplate ? localDraft('end', 0, { title: template?.title ?? (selectedTemplate === 'final' ? 'Finální výsledky' : 'Průběžné pořadí'), text: template?.subtitle ?? 'Pořadí a body se doplní z publikovaných výsledků.', ...(template?.design ? { design: template.design } : {}) }) : draft ?? selectedRound?.settingsSlide ?? semantic.introduction.find((item) => item.slide)?.slide ?? quiz.slides[0];
   const previewRoundNumber = semantic.rounds.find(round => round.id === previewBase?.roundId)?.position;
   const previewSlide = previewBase === undefined ? undefined : {
-    ...previewBase, ...resolveLegacySlideAppearance(appearance, previewBase), design: resolveSlideDesign(defaultDesign, selectedKey.startsWith('round:') || selectedTemplate ? undefined : inheritedRound, previewBase.design),
+    ...previewBase, ...resolveLegacySlideAppearance(appearance, previewBase), design: resolveSlideDesign(defaultDesign, isRound || selectedTemplate ? undefined : inheritedRound, previewBase.design),
     ...(previewRoundNumber === undefined ? {} : { roundNumber: previewRoundNumber }),
-    ...(selectedKey.startsWith('round:') && dirtyRound && previewBase.title === selectedRound?.title ? { title: roundTitle } : {}),
+    ...(isRound && dirtyRound && previewBase.title === selectedRound?.title ? { title: roundTitle } : {}),
     ...(selectedSection?.key === 'agenda' && previewBase.automaticAgenda === true ? { options: generatedAgendaOptions(semantic.rounds, quiz.slides) } : {}),
   };
   const saveLabel = uploading ? 'Nejdřív dokončete nahrávání média.' : editorSaveLabels[editorSaveStatus(dirty, saving, saveFailed)];
-  const structuralDisabled = editingDisabled || saving || dirty || uploading;
+  const structuralDisabled = actionsDisabled || dirty;
   const deletionDisabled = structuralDisabled || !can('quiz.delete');
   const deletionReason = readOnly || !can('quiz.delete') ? 'Smazání vyžaduje oprávnění upravovat a mazat obsah kvízu.' : structureRefreshPending ? 'Nejprve načtěte aktuální pořadí.' : dirty ? 'Nejprve uložte nebo zahoďte rozepsané změny.' : uploading ? 'Nejprve dokončete nahrávání média.' : saving ? 'Právě probíhá změna kvízu.' : undefined;
   const addRound = () => void mutate(current => createQuizRound(current.id, current.revision, `${buildSemanticQuizModel(current).rounds.length + 1}. kolo`), undefined, true);
@@ -897,7 +899,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
           <span className={`save-state ${dirty ? 'dirty' : ''} ${saveFailed ? 'failed' : ''}`} role="status" aria-live="polite">{saveLabel}</span>
           {!dirty && !saving && !saveFailed && lastSavedAt && <time className="working-copy-count" dateTime={lastSavedAt.toISOString()}>Vše uloženo v {lastSavedAt.toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' })}</time>}
           {dirty && <span className="working-copy-count">Rozpracované položky: {new Set([...Object.keys(parked), ...(dirtySlide || dirtyRound ? [selectedKey] : []), ...(dirtyQuiz ? ['quiz'] : [])]).size}</span>}
-          <button type="button" className="primary-button" disabled={editingDisabled || saving || uploading || !dirty} onClick={() => void saveAll()}>Uložit vše</button>
+          <button type="button" className="primary-button" disabled={actionsDisabled || !dirty} onClick={() => void saveAll()}>Uložit vše</button>
           <button type="button" ref={practiceButtonRef} className="secondary-button practice-button" disabled={dirty || saving || uploading || !practiceAvailable} title={dirty ? 'Nejprve uložte rozepsané změny.' : undefined} onClick={() => setPracticing(true)}>Zkouška</button>
           <GuideLink chapter="obsah" topic="Uložení a zkouška" />
           <details className="editor-more-actions" ref={actionsMenuRef} onKeyDown={event => {
@@ -908,7 +910,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
               <button type="button" className="secondary-button preflight-header-button readiness-chip" aria-expanded={preflightOpen} onClick={() => { if (actionsMenuRef.current) actionsMenuRef.current.open = false; setPreflightOpen(value => !value); actionsMenuRef.current?.querySelector('summary')?.focus(); }}>Zkontrolovat kvíz</button>
               <QuizStatusControl quiz={quiz} disabled={structureRefreshPending || dirty || saving || uploading} onChanged={() => reload()} runChange={runStatusChange} />
               {dirty && <button type="button" className="text-button" disabled={saving || uploading} onClick={() => setPendingSelection(selectedKey)}>Zahodit změny…</button>}
-              {draft?.isQuestion && <button type="button" className="secondary-button draft-save-button" disabled={editingDisabled || saving || uploading} onClick={() => void saveAll(selectedKey, 'draft')}>Uložit koncept</button>}
+              {draft?.isQuestion && <button type="button" className="secondary-button draft-save-button" disabled={actionsDisabled} onClick={() => void saveAll(selectedKey, 'draft')}>Uložit koncept</button>}
               <TechnicalDetails><code>Revize: {quiz.revision}<br />Výběr: {selectedKey}</code></TechnicalDetails>
             </div>
           </details>
@@ -953,7 +955,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
           selectedKey={selectedKey}
           activeDraft={selectedKey !== 'draft' || isLocalQuestion ? draft : null}
           disabled={structuralDisabled}
-          creationDisabled={editingDisabled || saving || uploading}
+          creationDisabled={actionsDisabled}
           disabledReason={readOnly ? 'Máte oprávnění pouze ke čtení.' : structureRefreshPending ? 'Nejprve načtěte aktuální pořadí.' : uploading ? 'Nejdříve dokončete nahrávání média.' : saving ? 'Právě ukládám změny…' : 'Pro přesouvání nejprve uložte nebo zahoďte rozepsané změny.'}
           onMove={(id, roundId, beforeId) => moveInOutline('question', id, beforeId, roundId)}
           onMoveRound={(id, beforeId) => moveInOutline('round', id, beforeId)}
@@ -974,31 +976,31 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
             if (!dirty && saved) driveImports.retry(saved, field);
           }} />}
           {selectedKey === 'quiz' && (
-            <QuizSettingsForm appearance={appearance} onAppearance={appearance => changeSettings({ appearance })} quiz={quiz} title={title} description={description} disabled={editingDisabled || saving}
+            <QuizSettingsForm quiz={quiz} title={title} description={description} disabled={fieldsDisabled}
               onTitle={title => changeSettings({ title })}
               onDescription={description => changeSettings({ description })} />
           )}
-          {selectedKey === 'quiz' && quiz.slides.length === 0 && <div className="editor-get-started"><button type="button" className="primary-button" disabled={editingDisabled || saving || uploading} onClick={addRound}>Přidat první kolo</button><p className="field-help">Do kola pak přidáte otázky. Další nastavení můžete nechat na později.</p></div>}
-          {selectedKey === 'quiz' && <EditorDisclosure title="Vzhled celého kvízu" busy={uploading}>{() => <SlideDesignFields lockLayout scope="quiz" value={defaultDesign} disabled={editingDisabled || saving || uploading} onChange={defaultDesign => changeSettings({ defaultDesign })} />}</EditorDisclosure>}
-          {selectedKey === 'quiz' && <EditorDisclosure title="Tiskové materiály" busy={uploading}>{() => <PrintTemplateFields quizId={quiz.id} value={printTemplate} disabled={editingDisabled || saving || uploading} onChange={printTemplate => changeSettings({ printTemplate })} />}</EditorDisclosure>}
+          {selectedKey === 'quiz' && quiz.slides.length === 0 && <div className="editor-get-started"><button type="button" className="primary-button" disabled={actionsDisabled} onClick={addRound}>Přidat první kolo</button><p className="field-help">Do kola pak přidáte otázky. Další nastavení můžete nechat na později.</p></div>}
+          {selectedKey === 'quiz' && <EditorDisclosure title="Vzhled celého kvízu" busy={uploading}>{() => <SlideDesignFields lockLayout scope="quiz" value={defaultDesign} disabled={actionsDisabled} onChange={defaultDesign => changeSettings({ defaultDesign })} />}</EditorDisclosure>}
+          {selectedKey === 'quiz' && <EditorDisclosure title="Tiskové materiály" busy={uploading}>{() => <PrintTemplateFields quizId={quiz.id} value={printTemplate} disabled={actionsDisabled} onChange={printTemplate => changeSettings({ printTemplate })} />}</EditorDisclosure>}
           {selectedTemplate && <section className="editor-form-stack">
             <header className="content-form-heading"><span>Šablona výsledků</span><h2>{selectedTemplate === 'final' ? 'Finální vyhlášení' : 'Průběžné pořadí'}</h2></header>
             <p className="field-help">Názvy týmů, body a pořadí doplní aplikace z publikovaných výsledků. Zde připravujete jejich vzhled.</p>
-            <label className="form-field">Nadpis<input disabled={editingDisabled || saving} maxLength={500} value={template?.title ?? ''} placeholder={selectedTemplate === 'final' ? 'Finální výsledky' : 'Průběžné pořadí'} onChange={event => changeTemplate({ title: event.target.value })} /></label>
-            <label className="form-field">Doprovodný text<textarea disabled={editingDisabled || saving} maxLength={2000} value={template?.subtitle ?? ''} onChange={event => changeTemplate({ subtitle: event.target.value })} /></label>
-            <SlideDesignFields scope="results" value={template?.design ?? {}} inherited={defaultDesign} disabled={editingDisabled || saving || uploading} onChange={value => changeTemplate({ design: value })} />
+            <label className="form-field">Nadpis<input disabled={fieldsDisabled} maxLength={500} value={template?.title ?? ''} placeholder={selectedTemplate === 'final' ? 'Finální výsledky' : 'Průběžné pořadí'} onChange={event => changeTemplate({ title: event.target.value })} /></label>
+            <label className="form-field">Doprovodný text<textarea disabled={fieldsDisabled} maxLength={2000} value={template?.subtitle ?? ''} onChange={event => changeTemplate({ subtitle: event.target.value })} /></label>
+            <SlideDesignFields scope="results" value={template?.design ?? {}} inherited={defaultDesign} disabled={actionsDisabled} onChange={value => changeTemplate({ design: value })} />
           </section>}
           {selectedSection !== undefined && draft !== null && draft.id === (selectedSection.slide?.id ?? `local-${selectedSection.key === 'opening' ? 'intro' : selectedSection.key}`) && (
-            <SystemSectionForm section={selectedSection} slide={draft} model={semantic} disabled={editingDisabled || saving}
-              onChange={(value) => { setDraft(value); setDirtySlide(true); }} />
+            <SystemSectionForm section={selectedSection} slide={draft} model={semantic} disabled={fieldsDisabled}
+              onChange={changeDraft} />
           )}
-          {selectedKey.startsWith('round:') && selectedRound !== undefined && (draft?.id === selectedRound.settingsSlide?.id || draft?.roundId === selectedRound.id) && (
+          {isRound && selectedRound !== undefined && (draft?.id === selectedRound.settingsSlide?.id || draft?.roundId === selectedRound.id) && (
             <>
               {selectedRound.id !== 'roundless' && <div className="editor-selection-actions"><span>{selectedRound.position}. kolo · {selectedRound.title}</span><EditorDeleteButton label="Smazat kolo…" disabled={deletionDisabled} reason={deletionReason} onClick={() => { setError(null); setRemoveRound(selectedRound); }} /></div>}
-              <RoundSettingsForm round={selectedRound} title={roundTitle} slide={draft ?? undefined} disabled={editingDisabled || saving}
+              <RoundSettingsForm round={selectedRound} title={roundTitle} slide={draft ?? undefined} disabled={fieldsDisabled}
                 onTitle={(value) => { setRoundTitle(value); setDirtyRound(true); if (draft?.id === 'local-round' && !draft.customRoundHeading) setDraft({ ...draft, title: value }); }}
-                onChange={(value) => { setDraft(value); setDirtySlide(true); }} />
-              {selectedRound.id !== 'roundless' && <div className="editor-get-started"><button type="button" className="primary-button" disabled={editingDisabled || saving || uploading} onClick={() => void createQuestion(selectedRound.id)}>Přidat otázku</button><p className="field-help">Stačí zadání a správná odpověď. Média přidáte podle potřeby.</p></div>}
+                onChange={changeDraft} />
+              {selectedRound.id !== 'roundless' && <div className="editor-get-started"><button type="button" className="primary-button" disabled={actionsDisabled} onClick={() => void createQuestion(selectedRound.id)}>Přidat otázku</button><p className="field-help">Stačí zadání a správná odpověď. Média přidáte podle potřeby.</p></div>}
               {selectedRound.id !== 'roundless' ? <details className="editor-extra"><summary>Další akce kola</summary><div className="semantic-actions round-actions">
                 <button type="button" className="secondary-button" disabled={structuralDisabled || selectedRound.position === 1} onClick={() => void mutate((current) => moveQuizRound(current.id, current.revision, selectedRound.id, -1), `round:${selectedRound.id}`)}>Přesunout nahoru</button>
                 <button type="button" className="secondary-button" disabled={structuralDisabled || selectedRound.position === semantic.rounds.length} onClick={() => void mutate((current) => moveQuizRound(current.id, current.revision, selectedRound.id, 1), `round:${selectedRound.id}`)}>Přesunout dolů</button>
@@ -1009,13 +1011,13 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
           {draft?.isQuestion && (isLocalQuestion || selectedKey === `slide:${draft.id}`) && (
             <>
               {!isLocalQuestion && <div className="editor-selection-actions"><span>{questionNumber}. otázka{selectedRound ? ` · ${selectedRound.title}` : ''}</span><EditorDeleteButton label="Smazat otázku…" disabled={deletionDisabled || quiz.slideCount <= 1} reason={deletionReason ?? (quiz.slideCount <= 1 ? 'Poslední slide kvízu nelze tímto způsobem smazat.' : undefined)} onClick={() => { setError(null); setRemoveQuestion(draft); }} /></div>}
-              <QuestionForm answersReadable={can('quiz.answers.read')} answersEditable={can('quiz.answers.edit')} notesReadable={can('quiz.notes.read')} notesEditable={can('quiz.notes.edit')} key={draft.id} defaultAppearance={quiz.defaultAppearance ?? initialAppearance} onUploadPending={onUploadPending} quizId={quiz.id} slide={draft} number={questionNumber} disabled={editingDisabled || saving || uploading} showAllIssues={showReadiness} touched={touched}
+              <QuestionForm answersReadable={can('quiz.answers.read')} answersEditable={can('quiz.answers.edit')} notesReadable={can('quiz.notes.read')} notesEditable={can('quiz.notes.edit')} key={draft.id} slide={draft} number={questionNumber} disabled={actionsDisabled} showAllIssues={showReadiness} touched={touched}
                 onNext={selectedRound === undefined ? undefined : () => void createQuestion(selectedRound.id)}
                 onTouch={(field) => setTouched((current) => new Set(current).add(field))}
-                onChange={(value) => { setDraft(value); setDirtySlide(true); setSaveFailed(false); }} />
+                onChange={(value) => { changeDraft(value); setSaveFailed(false); }} />
               {can('quiz.answers.read') && previewSlide?.isQuestion && <AnswerLengthWarning slide={previewSlide} quizTitle={title || quiz.title} />}
               <div className="question-save-actions" data-preflight-field="authoringStatus">
-                {draft.authoringStatus === 'draft' && <><p role="status">Koncept otázky — zatím není označená jako dokončená.</p><button type="button" className="primary-button" disabled={editingDisabled || saving || uploading} onClick={() => void saveAll(selectedKey, 'ready')}>Dokončit otázku</button></>}
+                {draft.authoringStatus === 'draft' && <><p role="status">Koncept otázky — zatím není označená jako dokončená.</p><button type="button" className="primary-button" disabled={actionsDisabled} onClick={() => void saveAll(selectedKey, 'ready')}>Dokončit otázku</button></>}
               </div>
               {!isLocalQuestion && selectedRound !== undefined && (
                 <details className="editor-extra" data-preflight-field="order"><summary>Duplikovat nebo přesunout otázku</summary><div className="semantic-actions question-actions">
@@ -1040,11 +1042,11 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
               }}>Zrušit novou otázku</button>}
             </>
           )}
-          {draft !== null && !draft.isQuestion && !selectedSection && !selectedKey.startsWith('round:') && (
-            <SystemContentForm slide={draft} disabled={editingDisabled || saving} onChange={(value) => { setDraft(value); setDirtySlide(true); }} />
+          {draft !== null && !draft.isQuestion && !selectedSection && !isRound && (
+            <SystemContentForm slide={draft} disabled={fieldsDisabled} onChange={changeDraft} />
           )}
-          {draft !== null && <EditorDisclosure key={`design:${selectedKey}`} field="backgroundImage" title={`Vzhled ${selectedKey.startsWith('round:') ? 'celého kola' : 'otázky nebo slidu'}`} busy={uploading}>{() => <SlideDesignFields lockLayout={draft.isQuestion || selectedKey.startsWith('round:')} scope={selectedKey.startsWith('round:') ? 'round' : 'slide'} value={draft.design ?? {}} legacy={legacySlideDesign({ ...draft, ...resolveLegacySlideAppearance(appearance, draft) })} legacyResetAvailable={Boolean(draft.backgroundImage) || (draft.backgroundOverlay ?? draft.presentation.backgroundOverlay ?? 0) > 0 || draft.imageLayout !== undefined} inherited={inheritedDesign} disabled={editingDisabled || saving || uploading} onChange={value => { setDraft({ ...draft, design: value }); setDirtySlide(true); }} onReset={() => { setDraft({ ...draft, design: {}, resetAppearance: true, backgroundImage: '', backgroundOverlay: null, imageLayout: undefined, presentation: { ...draft.presentation, backgroundOverlay: null } }); setDirtySlide(true); }} />}</EditorDisclosure>}
-          {draft?.isQuestion && can('quiz.answers.read') && <EditorDisclosure key={`answer-design:${selectedKey}`} title="Vzhled odhalené odpovědi" busy={uploading}>{() => <SlideDesignFields lockLayout scope="answer" value={draft.answerDesign ?? {}} inherited={resolveSlideDesign(legacySlideDesign(draft), inheritedDesign, draft.design)} disabled={editingDisabled || saving || uploading || !can('quiz.answers.edit')} onChange={value => { setDraft({ ...draft, answerDesign: value }); setDirtySlide(true); }} />}</EditorDisclosure>}
+          {draft !== null && <EditorDisclosure key={`design:${selectedKey}`} field="backgroundImage" title={`Vzhled ${isRound ? 'celého kola' : 'otázky nebo slidu'}`} busy={uploading}>{() => <SlideDesignFields lockLayout={draft.isQuestion || isRound} scope={isRound ? 'round' : 'slide'} value={draft.design ?? {}} legacy={legacySlideDesign({ ...draft, ...resolveLegacySlideAppearance(appearance, draft) })} legacyResetAvailable={Boolean(draft.backgroundImage) || (draft.backgroundOverlay ?? draft.presentation.backgroundOverlay ?? 0) > 0 || draft.imageLayout !== undefined} inherited={inheritedDesign} disabled={actionsDisabled} onChange={value => changeDraft({ ...draft, design: value })} onReset={() => changeDraft({ ...draft, design: {}, resetAppearance: true, backgroundImage: '', backgroundOverlay: null, imageLayout: undefined, presentation: { ...draft.presentation, backgroundOverlay: null } })} />}</EditorDisclosure>}
+          {draft?.isQuestion && can('quiz.answers.read') && <EditorDisclosure key={`answer-design:${selectedKey}`} title="Vzhled odhalené odpovědi" busy={uploading}>{() => <SlideDesignFields lockLayout scope="answer" value={draft.answerDesign ?? {}} inherited={resolveSlideDesign(legacySlideDesign(draft), inheritedDesign, draft.design)} disabled={actionsDisabled || !can('quiz.answers.edit')} onChange={value => changeDraft({ ...draft, answerDesign: value })} />}</EditorDisclosure>}
           {draft !== null && !draft.isQuestion && ['info', 'end', 'title', 'thank-you'].includes(draft.kind) && !pendingCreate && <div className="semantic-actions">
             {draft.kind !== 'thank-you' && <button type="button" className="secondary-button" disabled={structuralDisabled} onClick={() => void mutate(current => duplicateQuizSlide(current.id, current.revision, draft.id))}>Duplikovat slide</button>}
               <button type="button" className="secondary-button" disabled={structuralDisabled || draft.position <= 1} onClick={() => void mutate(current => moveQuizSlide(current.id, current.revision, draft.id, -1))}>Posunout před předchozí slide</button>
@@ -1055,7 +1057,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
               }
             }}>Odstranit slide</button>
           </div>}
-          {draft !== null && canHideInfoSlide(draft) && (draft.hidden || !(draft.automaticAgenda || draft.generatedAgendaSlide)) && <label className="binary-answer"><input type="checkbox" checked={draft.hidden === true} disabled={editingDisabled || saving} onChange={event => { setDraft({ ...draft, hidden: event.target.checked }); setDirtySlide(true); }} /> Skrýt při moderování <span className="field-help">Obsah zůstane uložený, průběh jej přeskočí.</span></label>}
+          {draft !== null && canHideInfoSlide(draft) && (draft.hidden || !(draft.automaticAgenda || draft.generatedAgendaSlide)) && <label className="binary-answer"><input type="checkbox" checked={draft.hidden === true} disabled={fieldsDisabled} onChange={event => changeDraft({ ...draft, hidden: event.target.checked })} /> Skrýt při moderování <span className="field-help">Obsah zůstane uložený, průběh jej přeskočí.</span></label>}
           {showReadiness && draft?.isQuestion && <ReadinessSummary slide={draft} />}
           {dirty && <p className="structure-save-hint">Strukturální operace budou dostupné po uložení nebo zahození rozepsaných změn.</p>}
         </main>

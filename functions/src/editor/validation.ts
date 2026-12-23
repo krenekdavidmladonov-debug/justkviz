@@ -102,7 +102,7 @@ export function validateQuizMetadata(value: unknown): { readonly title: string; 
     if (!isObject(appearance) || !['split','stacked'].includes(appearance.imageLayout as string)) throw new QuizEditorError('invalid-argument', 'Default appearance is invalid.');
     const overlay = nullableNumber(appearance.backgroundOverlay,'default background overlay',100);
     if (overlay === null) throw new QuizEditorError('invalid-argument', 'Default overlay is required.');
-    defaultAppearance = {backgroundImage:validateNormalizedImage(appearance.backgroundImage,'default background'),backgroundOverlay:overlay,imageLayout:appearance.imageLayout as 'split' | 'stacked'};
+    defaultAppearance = {backgroundImage:validateNormalizedSource(appearance.backgroundImage,'default background'),backgroundOverlay:overlay,imageLayout:appearance.imageLayout as 'split' | 'stacked'};
   }
   return {
     ...(value.status === undefined ? {} : { status: value.status }),
@@ -171,48 +171,35 @@ function validatePresentation(value: unknown): EditorPresentationInput {
   return result;
 }
 
-function validateNormalizedImage(value: unknown, field: string): string {
-  const source = value === undefined ? '' : boundedString(value, field, 4_096);
-  if (source === '' || parseQuizAsset(source)) return source;
-  let parsed: URL;
-  try { parsed = new URL(source); }
-  catch { throw new QuizEditorError('invalid-argument', `${field} must be an http(s) URL.`); }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new QuizEditorError('invalid-argument', `${field} must be an http(s) URL.`);
-  }
-  return source;
+function mediaProtocol(source: string) {
+  try { return new URL(source).protocol; }
+  catch { return undefined; }
 }
 
-function validateNormalizedMediaSource(value: unknown): string {
-  const source = boundedString(value, 'mediaSource', 4_096);
-  if (source === '' || parseQuizAsset(source) || /^[\w-]{11}$/u.test(source)) return source;
-  try {
-    const parsed = new URL(source);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return source;
-  } catch {
-    // Fall through to one sanitized error without echoing the source.
-  }
-  throw new QuizEditorError('invalid-argument', 'mediaSource must be an http(s) URL or YouTube video ID.');
+function validateNormalizedSource(value: unknown, field: string): string {
+  const source = value === undefined ? '' : boundedString(value, field, 4_096);
+  if (!source || parseQuizAsset(source)) return source;
+  const media = field === 'mediaSource';
+  if (media && /^[\w-]{11}$/u.test(source)) return source;
+  const protocol = mediaProtocol(source);
+  if (protocol === 'http:' || protocol === 'https:') return source;
+  throw new QuizEditorError('invalid-argument', media
+    ? 'mediaSource must be an http(s) URL or YouTube video ID.' : `${field} must be an http(s) URL.`);
 }
 
 function validateMediaSource(source: unknown, role: EditorMediaRole, kind: EditorMediaKind): string {
   const value = boundedString(source, 'media source', 4_096);
   if (value === '') return value;
-  let parsed: URL | undefined;
-  try {
-    parsed = new URL(value);
-  } catch {
-    parsed = undefined;
-  }
+  const protocol = mediaProtocol(value);
   const looksLikeScheme = /^[a-z][a-z\d+.-]*:/iu.test(value);
-  if (parsed !== undefined && parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+  if (protocol !== undefined && protocol !== 'http:' && protocol !== 'https:') {
     throw new QuizEditorError('invalid-argument', 'Media URL must use http or https.');
   }
-  if (looksLikeScheme && parsed === undefined) {
+  if (looksLikeScheme && protocol === undefined) {
     throw new QuizEditorError('invalid-argument', 'Media URL is invalid.');
   }
   if ((role === 'background' || role === 'answer' || kind === 'image')
-    && (parsed === undefined || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:'))) {
+    && protocol === undefined) {
     throw new QuizEditorError('invalid-argument', 'Image media must be an http(s) URL.');
   }
   return value;
@@ -295,10 +282,10 @@ export function validateSlideInput(value: unknown): EditorSlideInput {
     correctAnswer: boundedString(value.correctAnswer, 'correctAnswer', 20_000),
     media: validateMedia(value.media),
     presentation,
-    backgroundImage: validateNormalizedImage(value.backgroundImage, 'backgroundImage'),
-    questionImage: validateNormalizedImage(value.questionImage, 'questionImage'),
-    answerImage: validateNormalizedImage(value.answerImage, 'answerImage'),
-    ...(value.mediaSource === undefined ? {} : { mediaSource: validateNormalizedMediaSource(value.mediaSource) }),
+    backgroundImage: validateNormalizedSource(value.backgroundImage, 'backgroundImage'),
+    questionImage: validateNormalizedSource(value.questionImage, 'questionImage'),
+    answerImage: validateNormalizedSource(value.answerImage, 'answerImage'),
+    ...(value.mediaSource === undefined ? {} : { mediaSource: validateNormalizedSource(value.mediaSource, 'mediaSource') }),
     backgroundOverlay: value.backgroundOverlay === undefined
       ? presentation.backgroundOverlay
       : nullableNumber(value.backgroundOverlay, 'backgroundOverlay', 100),
