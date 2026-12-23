@@ -56,7 +56,7 @@ import {
 import { editorSaveLabels, editorSaveStatus } from '../../features/editor/sessionState';
 import { overlayEntries, saveEditorEntries, type EditorEntries, type PendingEditorEntry, type PendingMetadata } from '../../features/editor/workingCopy';
 import type { CreatableQuestionType, EditableSlideKind, EditorQuiz, EditorSlide } from '../../features/editor/types';
-import { hasSaveBlockingIssues, validateQuestion } from '../../features/editor/validation';
+import { hasSaveBlockingIssues, questionIssues } from '../../features/editor/validation';
 import { defaultRules, generatedAgendaOptions } from '../../features/presentation/model';
 import { QuizPreflightPanel } from '../../features/preflight/QuizPreflightPanel';
 import type { PreflightFixTarget } from '../../features/preflight/types';
@@ -176,8 +176,11 @@ function quizMetadata(quiz: EditorQuiz): PendingMetadata {
     defaultDesign: quiz.defaultDesign ?? {}, resultTemplates: quiz.resultTemplates ?? {}, printTemplate: quiz.printTemplate ?? {} };
 }
 function rebaseDriveChanges(base: EditorQuiz, fresh: EditorQuiz, entries: EditorEntries, metadata: PendingMetadata | null) {
-  const structure = (quiz: EditorQuiz) => quiz.slides.map(slide => [slide.id, slide.position, slide.roundId, slide.kind, slide.isQuestion]);
-  if (base.id !== fresh.id || fresh.revision < base.revision || !sameEditorValue(structure(base), structure(fresh))) return null;
+  if (base.id !== fresh.id || fresh.revision < base.revision || base.slides.length !== fresh.slides.length || base.slides.some((a, i) => {
+    const b = fresh.slides[i]!;
+    return a.id !== b.id || a.position !== b.position || a.roundId !== b.roundId || a.kind !== b.kind || a.isQuestion !== b.isQuestion;
+  })) return null;
+  let originalModel: SemanticQuizModel | undefined, updatedModel: SemanticQuizModel | undefined;
   const merged: Record<string, PendingEditorEntry> = {};
   for (const [key, entry] of Object.entries(entries)) {
     let draft = entry.draft;
@@ -191,8 +194,8 @@ function rebaseDriveChanges(base: EditorQuiz, fresh: EditorQuiz, entries: Editor
       if (!draft) return null;
     }
     if (entry.dirtyRound && entry.roundId) {
-      const before = buildSemanticQuizModel(base).rounds.find(round => round.id === entry.roundId)?.title;
-      const after = buildSemanticQuizModel(fresh).rounds.find(round => round.id === entry.roundId)?.title;
+      const before = (originalModel ??= buildSemanticQuizModel(base)).rounds.find(round => round.id === entry.roundId)?.title;
+      const after = (updatedModel ??= buildSemanticQuizModel(fresh)).rounds.find(round => round.id === entry.roundId)?.title;
       if (before === undefined || after === undefined || (before !== after && entry.roundTitle.trim() !== after)) return null;
     }
     merged[key] = { ...entry, draft };
@@ -521,10 +524,10 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     };
     for (const [key, entry] of Object.entries(entries)) {
       const persisted = entry.draft ? semantic.slideById.get(entry.draft.id) : undefined;
-      if (entry.dirtySlide && entry.draft?.isQuestion && (entry.draft.authoringStatus !== 'draft' || validateQuestion(entry.draft).some(issue => issue.code === 'ANSWER_YOUTUBE_INVALID'))
+      if (entry.dirtySlide && entry.draft?.isQuestion && (entry.draft.authoringStatus !== 'draft' || questionIssues(entry.draft).some(issue => issue.code === 'ANSWER_YOUTUBE_INVALID'))
         && hasSaveBlockingIssues(entry.draft, persisted, !can('quiz.answers.read'))) {
         setParked(entries); setSelectedKey(key); setShowReadiness(true);
-        const issue = validateQuestion(entry.draft).find(item => item.severity === 'error' && (can('quiz.answers.read') || item.field !== 'correctAnswer'));
+        const issue = questionIssues(entry.draft).find(item => item.severity === 'error' && (can('quiz.answers.read') || item.field !== 'correctAnswer'));
         setPendingFixFocus({ selectionKey: key, field: issue?.field ?? 'prompt', questionId: entry.draft.id });
         setError('Před uložením opravte označené údaje. Ostatní rozepsané změny zůstávají zachované.');
         requestAnimationFrame(() => errorRef.current?.focus()); return null;

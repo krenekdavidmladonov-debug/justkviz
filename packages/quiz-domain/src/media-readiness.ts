@@ -41,10 +41,6 @@ export function offlineMediaSourceKind(source: string): 'youtube' | 'drive' | 'e
 const words = (value: string) => value.normalize('NFKD').replace(/\p{M}/gu, '').toLocaleLowerCase('cs-CZ').match(/[\p{L}\p{N}]+/gu) ?? [];
 const stopWords = new Set(['a', 'v', 've', 'na', 'do', 'od', 'z', 'ze', 's', 'se', 'u', 'o', 'i', 'je', 'to', 'the', 'of', 'and']);
 /** Never returns the matched private word or the URL as diagnostic evidence. */
-export function imageUrlContainsAnswer(source: string, slide: EditorSlide): boolean {
-  return imageUrlHints(source, [{ slide }]);
-}
-
 function imageUrlHints(source: string, uses: readonly Pick<PreflightMediaUse, 'slide'>[]): boolean {
   if (!isSafeHttpUrl(source)) return false;
   let decoded = source;
