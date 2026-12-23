@@ -169,18 +169,18 @@ function currentQuizResponse(quizId: string, quiz: Record<string, unknown>): Edi
   };
 }
 
-function publicResponse(state: QuizState, selectedSlideId?: string): EditorQuizMutationResponse {
-  return {
-    quizId: state.quizId,
-    revision: state.revision + 1,
-    ...stateCounts(state.slides),
-    ...(selectedSlideId === undefined ? {} : { selectedSlideId }),
-  };
+function updateQuizDetails(
+  transaction: Transaction, state: QuizState, actor: AdminActor, changes: Record<string, unknown>, selectedSlideId?: string,
+): EditorQuizMutationResponse {
+  const revision = state.revision + 1;
+  transaction.update(state.quizRef, { ...changes, revision, updatedAt: Timestamp.now(), updatedBy: actor.uid });
+  return { quizId: state.quizId, revision, ...stateCounts(state.slides), ...(selectedSlideId === undefined ? {} : { selectedSlideId }) };
 }
 
 function insertNativeRound(state: QuizState, index: number, roundId: string, title: string, content?: StoredEditorSlide) {
   const screens = state.quizRef.collection('slides');
-  const basic = { title, text: '', moderatorNote: '', options: [], media: [], correctAnswer: '', presentation: {}, roundId, isQuestion: false };
+  const empty = { text: '', moderatorNote: '', options: [], media: [], correctAnswer: '', presentation: {}, isQuestion: false };
+  const basic = { ...empty, title, roundId };
   const header = { id: screens.doc().id, data: { ...basic, kind: 'round' } };
   const members: StoredEditorSlide[] = [header];
   if (content) members.push(content);
@@ -189,20 +189,21 @@ function insertNativeRound(state: QuizState, index: number, roundId: string, tit
   if (!stream.some(slide => slide.data.kind === 'agenda')) {
     const firstContent = stream.findIndex(slide => slide.data.kind !== 'intro');
     stream.splice(firstContent, 0, { id: screens.doc().id, data: {
-      kind: 'agenda', title: 'Harmonogram', text: '', moderatorNote: '', options: [], correctAnswer: '', media: [],
-      presentation: {}, isQuestion: false, automaticAgenda: true, generatedAgendaSlide: true,
+      ...empty, kind: 'agenda', title: 'Harmonogram', automaticAgenda: true, generatedAgendaSlide: true,
     } });
   }
   if (stream.length > maximumSlideCount) throw new QuizEditorError('failed-precondition', 'Quiz slide limit reached.');
   return { slides: stream, headerId: header.id };
 }
 
-function storedRoundName(members: readonly StoredEditorSlide[]): string | undefined {
+function storedRoundDetails(members: readonly StoredEditorSlide[]) {
   const header = members.find(slide => isRoundKind(storedKind(slide))) ?? members.find(isStoredRoundHeader);
   const heading = typeof header?.data.title === 'string' ? header.data.title : undefined;
-  if (heading?.trim() && header?.data.customRoundHeading !== true) return heading;
-  if (typeof header?.data.roundTitle === 'string' && header.data.roundTitle.trim()) return header.data.roundTitle;
-  return members.map(slide => slide.data.roundTitle).find((name): name is string => typeof name === 'string' && !!name.trim()) ?? heading;
+  if (heading?.trim() && header?.data.customRoundHeading !== true) return { header, title: heading };
+  const title = header?.data.roundTitle;
+  if (typeof title === 'string' && title.trim()) return { header, title };
+  const fallback = members.map(slide => slide.data.roundTitle).find((name): name is string => typeof name === 'string' && !!name.trim());
+  return { header, title: fallback ?? heading };
 }
 
 function slidesByRound(slides: readonly StoredEditorSlide[]) {
@@ -222,31 +223,37 @@ function prepareSlides(slides: readonly StoredEditorSlide[]) {
     id: slide.id,
     data: { ...slide.data, position: index + 1 },
   }));
-  const groups = slidesByRound(positioned);
   let derivedQuestions = 0;
-  for (const group of groups.values()) {
-    const count = group.filter(slide => slide.data.isQuestion === true).length;
-    derivedQuestions += count;
-    const roundTitle = storedRoundName(group);
+  const rounds = [...slidesByRound(positioned)].map(([roundId, group]) => {
+    const questions = group.filter(slide => slide.data.isQuestion === true);
+    derivedQuestions += questions.length;
+    const { header, title: roundTitle } = storedRoundDetails(group);
     let number = 0;
     for (const slide of group) {
       if (roundTitle !== undefined) slide.data.roundTitle = roundTitle;
       if (slide.data.isQuestion === true) {
         slide.data.questionNumber = ++number;
-        slide.data.questionCount = count;
+        slide.data.questionCount = questions.length;
       } else {
         delete slide.data.questionNumber;
         delete slide.data.questionCount;
       }
     }
-  }
-  return { slides: positioned, groups, derivedQuestions, counts: stateCounts(positioned, groups.size) };
+    return { roundId, group, questions, header };
+  });
+  return { slides: positioned, rounds, derivedQuestions, counts: stateCounts(positioned, rounds.length) };
+}
+
+function inferRoundType(questions: readonly StoredEditorSlide[]) {
+  if (questions.length && questions.every(slide => ['audio', 'music'].includes(String(slide.data.kind)))) return 'audio';
+  if (questions.length && questions.every(slide => ['image', 'picture', 'photo'].includes(String(slide.data.kind)))) return 'picture';
+  return 'classic';
 }
 
 function writeDerivedState(
   transaction: Transaction,
   state: Pick<QuizState, 'quizRef' | 'slides' | 'derived'>,
-  groups: ReturnType<typeof slidesByRound>,
+  rounds: ReturnType<typeof prepareSlides>['rounds'],
 ): void {
   const remove = FieldValue.delete();
   function merge(ref: FirebaseFirestore.DocumentReference, fields: Record<string, unknown>) {
@@ -256,24 +263,19 @@ function writeDerivedState(
     transaction.set(ref, fields, { merge: true });
   }
   const storedRoundIds = new Set(state.slides.map(slideRoundId));
-  let roundPosition = 0;
-  for (const [roundId, group] of groups) {
-    roundPosition += 1;
-    const header = group.find((slide) => isRoundKind(storedKind(slide))) ?? group.find((slide) => storedKind(slide) === 'intro' && slide.data.isQuestion !== true);
-    const questions = group.filter((slide) => slide.data.isQuestion === true);
-    const inferredType = questions.length > 0 && questions.every((slide) => ['audio', 'music'].includes(String(slide.data.kind)))
-      ? 'audio'
-      : questions.length > 0 && questions.every((slide) => ['image', 'picture', 'photo'].includes(String(slide.data.kind))) ? 'picture' : 'classic';
+  for (const [index, { roundId, group, questions, header }] of rounds.entries()) {
+    const roundPosition = index + 1;
+    const existing = storedRoundIds.has(roundId);
     const round = state.quizRef.collection('rounds').doc(roundId);
     merge(round, {
       position: roundPosition,
-      ...(storedRoundIds.has(roundId) ? {} : { type: inferredType }),
+      ...(existing ? {} : { type: inferRoundType(questions) }),
       slideCount: group.length,
       questionCount: questions.length,
       design: isObject(header?.data.design) ? normalizeSlideDesign(header.data.design) : remove,
       sourceSlideStart: group[0]?.data.position,
       sourceSlideEnd: group[group.length - 1]?.data.position,
-      ...(header === undefined && storedRoundIds.has(roundId) ? {} : {
+      ...(header === undefined && existing ? {} : {
         title: header?.data.roundTitle ?? header?.data.title ?? group[0]?.data.roundTitle ?? `${roundPosition}. kolo`,
       }),
     });
@@ -309,7 +311,7 @@ function writeDerivedState(
 function writeSlideDocuments(
   transaction: Transaction,
   state: Pick<QuizState, 'quizRef' | 'revision' | 'slides' | 'derived'>,
-  { slides, groups, derivedQuestions }: ReturnType<typeof prepareSlides>,
+  { slides, rounds, derivedQuestions }: ReturnType<typeof prepareSlides>,
 ) {
   if (slides.some(slide => slide.data.automaticAgenda === true)) {
     const mapped = slides.map(slide => mapEditorSlide(slide.id, slide.data));
@@ -319,14 +321,14 @@ function writeSlideDocuments(
       if (slide.data.automaticAgenda === true) slide.data.options = options;
     }
   }
-  const estimatedWrites = slides.length + derivedQuestions + groups.size + 3;
+  const estimatedWrites = slides.length + derivedQuestions + rounds.length + 3;
   if (estimatedWrites > maximumQuizWriteCount) {
     throw new QuizEditorError('failed-precondition', 'Quiz is too large for one safe editor transaction.');
   }
   for (const slide of changedSlides(state.slides, slides)) {
     transaction.set(state.quizRef.collection('slides').doc(slide.id), slide.data);
   }
-  writeDerivedState(transaction, state, groups);
+  writeDerivedState(transaction, state, rounds);
 }
 
 function writeQuizState(
@@ -344,15 +346,14 @@ function writeQuizState(
   return { quizId: state.quizId, ...summary, selectedSlideId };
 }
 
-function deleteOldDerivedQuestion(
-  transaction: Transaction,
-  state: QuizState,
-  slide: StoredEditorSlide,
-): void {
+function removeFromRound(
+  transaction: Transaction, state: QuizState, slide: StoredEditorSlide, remaining?: readonly StoredEditorSlide[],
+) {
   const roundId = slideRoundId(slide);
-  if (roundId !== undefined && slide.data.isQuestion === true) {
-    transaction.delete(state.quizRef.collection('rounds').doc(roundId).collection('questions').doc(slide.id));
-  }
+  if (!roundId) return;
+  const round = state.quizRef.collection('rounds').doc(roundId);
+  if (slide.data.isQuestion === true) transaction.delete(round.collection('questions').doc(slide.id));
+  if (remaining && !remaining.some(item => slideRoundId(item) === roundId)) transaction.delete(round);
 }
 
 function mapError(error: unknown): never {
@@ -644,17 +645,19 @@ export const updateQuizMetadata = quizMutation('updateQuizMetadata', (payload, a
   const metadata = validateQuizMetadata(payload.quiz);
   return editQuiz(quizId, revision, async (transaction, state) => {
     if (metadata.status !== undefined && state.quiz.status === 'archived') throw new QuizEditorError('failed-precondition', 'Archivovaný kvíz nelze změnou stavu obnovit.');
+    const canAttach = currentMembership().permissions.includes('quiz.media.attach');
     if (metadata.defaultAppearance) {
-      protectPrivateMedia(state.slides, [metadata.defaultAppearance]);
-      if (!currentMembership().permissions.includes('quiz.media.attach') && metadata.defaultAppearance.backgroundImage !== (state.quiz.defaultAppearance as { backgroundImage?: string } | undefined)?.backgroundImage) throw new HttpsError('permission-denied', 'Změna pozadí vyžaduje připojování médií.');
-      await assertQuizAssets(transaction, db, quizId, [metadata.defaultAppearance]);
+      const backgrounds = [metadata.defaultAppearance];
+      protectPrivateMedia(state.slides, backgrounds);
+      if (!canAttach && metadata.defaultAppearance.backgroundImage !== (state.quiz.defaultAppearance as { backgroundImage?: string } | undefined)?.backgroundImage) throw new HttpsError('permission-denied', 'Změna pozadí vyžaduje připojování médií.');
+      await assertQuizAssets(transaction, db, quizId, backgrounds);
     }
     const next = [metadata.defaultDesign, metadata.resultTemplates?.interim?.design, metadata.resultTemplates?.final?.design];
     const logoImage = metadata.printTemplate?.logoImage;
     const designs = [...next, logoImage === undefined ? undefined : { logoImage }]
       .filter(design => design !== undefined).map(design => ({ design }));
     protectPrivateMedia(state.slides, designs);
-    if (!currentMembership().permissions.includes('quiz.media.attach')) {
+    if (!canAttach) {
       if (metadata.printTemplate !== undefined && (metadata.printTemplate.logoImage ?? '') !== ((state.quiz.printTemplate as { logoImage?: unknown } | undefined)?.logoImage ?? '')) throw new HttpsError('permission-denied', 'Změna loga vyžaduje připojování médií.');
       const previous = [state.quiz.defaultDesign, (state.quiz.resultTemplates as { interim?: { design?: unknown } } | undefined)?.interim?.design, (state.quiz.resultTemplates as { final?: { design?: unknown } } | undefined)?.final?.design];
       next.forEach((design, index) => {
@@ -663,16 +666,12 @@ export const updateQuizMetadata = quizMutation('updateQuizMetadata', (payload, a
       });
     }
     await assertQuizAssets(transaction, db, quizId, designs);
-    transaction.update(state.quizRef, {
+    return updateQuizDetails(transaction, state, actor, {
       ...metadata,
       ...(metadata.printTemplate === undefined ? {} : { printTemplate: mergeStoredPrintTemplate(state.quiz.printTemplate, metadata.printTemplate) }),
       ...(metadata.defaultDesign === undefined ? {} : { defaultDesign: mergeStoredDesign(state.quiz.defaultDesign, metadata.defaultDesign) }),
       ...(metadata.resultTemplates === undefined ? {} : { resultTemplates: mergeStoredResultTemplates(state.quiz.resultTemplates, metadata.resultTemplates) }),
-      revision: state.revision + 1,
-      updatedAt: Timestamp.now(),
-      updatedBy: actor.uid,
     });
-    return publicResponse(state);
   });
 });
 
@@ -697,7 +696,7 @@ export const updateQuizSlide = quizMutation('updateQuizSlide', (payload, actor, 
     const data = preserveHiddenFields(current.data, applyKnownSlideUpdate(current.data, protectedInput));
     const roundId = slideRoundId(current);
     if (roundId && (isStoredRoundHeader(current) || currentKind === 'recap') && data.title !== current.data.title) {
-      const name = storedRoundName(state.slides.filter(member => slideRoundId(member) === roundId));
+      const name = storedRoundDetails(state.slides.filter(member => slideRoundId(member) === roundId)).title;
       if (name !== undefined) {
         data.roundTitle = name;
         data.customRoundHeading = data.title !== name;
@@ -706,7 +705,7 @@ export const updateQuizSlide = quizMutation('updateQuizSlide', (payload, actor, 
     if (!roundId && data.isQuestion === true) data.roundId = state.quizRef.collection('rounds').doc().id;
     if (current.data.isQuestion === true && !data.isQuestion) {
       if (!currentMembership().permissions.includes('quiz.delete')) throw new HttpsError('permission-denied', 'Odstranění otázky vyžaduje právo mazat.');
-      deleteOldDerivedQuestion(transaction, state, current);
+      removeFromRound(transaction, state, current);
     }
     const slides = [...state.slides];
     slides[index] = { id: slideId, data };
@@ -739,12 +738,7 @@ export const repairQuizPreflightIssue = quizMutation('repairQuizPreflightIssue',
         { merge: true },
       );
     }
-    transaction.update(state.quizRef, {
-      revision: state.revision + 1,
-      updatedAt: Timestamp.now(),
-      updatedBy: actor.uid,
-    });
-    return publicResponse(state, slideId);
+    return updateQuizDetails(transaction, state, actor, {}, slideId);
   });
 });
 
@@ -851,14 +845,10 @@ export const deleteQuizSlide = quizMutation('deleteQuizSlide', (payload, actor, 
     if (state.slides.length === 1 && storedKind(current) !== 'thank-you') {
       throw new QuizEditorError('failed-precondition', 'A quiz must keep at least one slide.');
     }
-    const roundId = slideRoundId(current);
     if (isAutomaticScreen(current)) throw new QuizEditorError('failed-precondition', 'Automatic slides cannot be deleted individually.');
-    deleteOldDerivedQuestion(transaction, state, current);
-    transaction.delete(state.quizRef.collection('slides').doc(slideId));
     const updated = state.slides.filter(slide => slide.id !== slideId);
-    if (roundId !== undefined && !updated.some((slide) => slideRoundId(slide) === roundId)) {
-      transaction.delete(state.quizRef.collection('rounds').doc(roundId));
-    }
+    removeFromRound(transaction, state, current, updated);
+    transaction.delete(state.quizRef.collection('slides').doc(slideId));
     return writeQuizState(transaction, state, updated, actor, updated[Math.min((current.data.position as number) - 1, updated.length - 1)]?.id);
   });
 });
@@ -897,7 +887,7 @@ export const updateQuizRound = quizMutation('updateQuizRound', (payload, actor, 
   const revision = expectedRevision(payload);
   return editQuiz(quizId, revision, (transaction, state) => {
     const members = requireRound(state.slides, roundId);
-    const previous = storedRoundName(members);
+    const previous = storedRoundDetails(members).title;
     const updated = state.slides.map((slide) => {
       if (slideRoundId(slide) !== roundId) return slide;
       const data: Record<string, unknown> = { ...slide.data, roundTitle: title };
@@ -940,14 +930,10 @@ export const moveQuizQuestionToRound = quizMutation('moveQuizQuestionToRound', (
   const revision = expectedRevision(payload);
   return editQuiz(quizId, revision, (transaction, state) => {
     const { slide: current } = requireSlide(state.slides, slideId, 'question');
-    const sourceRoundId = slideRoundId(current);
-    if (sourceRoundId === targetRoundId) throw new QuizEditorError('invalid-argument', 'Question is already in this round.');
+    if (slideRoundId(current) === targetRoundId) throw new QuizEditorError('invalid-argument', 'Question is already in this round.');
     const without = state.slides.filter(slide => slide.id !== slideId);
     insertQuestionsInRound(without, targetRoundId, [current]);
-    deleteOldDerivedQuestion(transaction, state, current);
-    if (sourceRoundId !== undefined && !without.some(slide => slideRoundId(slide) === sourceRoundId)) {
-      transaction.delete(state.quizRef.collection('rounds').doc(sourceRoundId));
-    }
+    removeFromRound(transaction, state, current, without);
     return writeQuizState(transaction, state, without, actor, slideId);
   });
 });
@@ -961,7 +947,7 @@ export const duplicateQuizRound = quizMutation('duplicateQuizRound', (payload, a
       throw new QuizEditorError('failed-precondition', 'Duplicated round would make the quiz too large.');
     }
     const newRoundId = state.quizRef.collection('rounds').doc().id;
-    const currentTitle = storedRoundName(source);
+    const currentTitle = storedRoundDetails(source).title;
     const copiedTitle = typeof currentTitle === 'string' && currentTitle.trim() !== '' ? `${currentTitle} – kopie` : 'Kopie kola';
     const copies = source.map((slide) => ({
       id: state.quizRef.collection('slides').doc().id,
@@ -1011,7 +997,7 @@ export const removeQuizRound = quizMutation('removeQuizRound', (payload, actor, 
     if (targetRoundId !== undefined) insertQuestionsInRound(kept, targetRoundId, movedQuestions);
     if (kept.length === 0) throw new QuizEditorError('failed-precondition', 'A quiz must keep at least one slide.');
     for (const slide of source) {
-      deleteOldDerivedQuestion(transaction, state, slide);
+      removeFromRound(transaction, state, slide);
       if (targetRoundId === undefined || slide.data.isQuestion !== true) {
         transaction.delete(state.quizRef.collection('slides').doc(slide.id));
       }
