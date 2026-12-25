@@ -1,3 +1,4 @@
+import { FieldValue } from 'firebase-admin/firestore';
 import { starterSlides } from '../functions/src/editor/starter';
 import { describe, expect, test } from 'vitest';
 
@@ -10,7 +11,7 @@ import {
   hasQuizScopedMedia,
   mergeEditorMedia,
   quizCreationIdentity,
-  sortedSlides,
+  assertSlideOrder,
 } from '../functions/src/editor/model';
 import { requestedQuizCreation, validateSlideInput } from '../functions/src/editor/validation';
 import { requestedPreflightRepair } from '../functions/src/editor/repair';
@@ -151,12 +152,12 @@ describe('quiz editor lossless model', () => {
     next[1]!.data.position = 63;
     next[2]!.data.legacy.keep = false;
     next.push({ id: 'new', data: { ...stored[1]!.data } });
-    expect(changedSlides(stored, next).map(s => s.id)).toEqual(['0', '1', '2', '20', 'new']);
-    const writes = changedSlides(stored, next, true);
+    const writes = changedSlides(stored, next);
+    expect(writes.map(s => s.id)).toEqual(['0', '1', '2', '20', 'new']);
     expect(writes[1]).toEqual({ id: '1', data: { position: 63 }, update: true });
     expect(writes.at(-1)).toEqual({ ...next.at(-1), update: false });
     const stale = [{ id: '0', data: { ...stored[0]!.data, questionNumber: 1 } }];
-    expect(changedSlides(stale, [stored[0]!], true)).toEqual([{ ...stored[0], update: false }]);
+    expect(changedSlides(stale, [stored[0]!])).toEqual([{ id: '0', data: { questionNumber: FieldValue.delete() }, update: true }]);
   });
 
   test.each([
@@ -368,7 +369,7 @@ describe('quiz editor lossless model', () => {
     expect(() => validateSlideInput(slideInput({
       media: [{ role: 'answer', kind: 'image', source: 'javascript:alert(1)' }],
     }))).toThrow('http');
-    expect(() => sortedSlides([
+    expect(() => assertSlideOrder([
       { id: 'a', data: { position: 1 } }, { id: 'b', data: { position: 3 } },
     ])).toThrow('contiguous');
   });

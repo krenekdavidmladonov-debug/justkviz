@@ -785,11 +785,15 @@ async function run() {
     await stream.doc(id).set(editorSlide({ position: i + 1, roundId: 'r', roundTitle: id,
       kind: id === 'info' ? 'info' : 'free', isQuestion: id !== 'info' }));
   }
+  const legacyInfo = { ...(await stream.doc('info').get()).data(), roundTitle: 'a', legacy: { raw: 'keep' }, answerImage: 'private' };
+  await stream.doc('info').set({ ...legacyInfo, questionNumber: 1, questionCount: 3 });
   const first = await invoke('reorderQuizQuestion', { quizId: legacy.quizId, expectedRevision: legacy.revision, slideId: 'c', beforeSlideId: 'a' });
   assert.equal(first.revision, 1);
   const ordered = (await stream.orderBy('position').get()).docs;
   assert.deepEqual(ordered.map(item => item.id), ['c', 'info', 'a', 'b']);
   assert.ok(ordered.every(item => item.get('roundTitle') === 'a'));
+  assert.deepEqual(ordered[1].data(), legacyInfo);
+  assert.equal(first.slideOrder[1], null);
   const editor = extra => invoke('readAccessData', { operation: 'editor', quizId: legacy.quizId, ...extra });
   const { viewKey } = await editor();
   const last = await invoke('reorderQuizQuestion', { quizId: legacy.quizId, expectedRevision: 1, slideId: 'c', beforeSlideId: null });

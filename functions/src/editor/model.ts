@@ -2,7 +2,7 @@ import { isObject } from '../request-fields.js';
 import { parseAnswerYoutubeClip, answerYoutubeMatchesPublicMedia, validateQuestion, mapEditorSlide, directMediaKind, youtubeVideoId, parseQuizAsset, mergeStoredDesign, canHideInfoSlide, type ResultTemplates } from '@filmovy-kviz/quiz-domain';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { DocumentReference } from 'firebase-admin/firestore';
+import { DocumentReference, FieldValue } from 'firebase-admin/firestore';
 
 import { QuizEditorError } from './errors.js';
 import type {
@@ -32,12 +32,8 @@ export function quizRevision(data: Record<string, unknown>): number {
   return value as number;
 }
 
-export function assertRevision(data: Record<string, unknown>, expected: number): number {
-  const current = quizRevision(data);
-  if (current !== expected) {
-    throw new QuizEditorError('aborted', 'The quiz changed in another editor window.');
-  }
-  return current;
+export function assertRevision(data: Record<string, unknown>, expected: number) {
+  if (quizRevision(data) !== expected) throw new QuizEditorError('aborted', 'The quiz changed in another editor window.');
 }
 
 function creationDigest(value: unknown): string {
@@ -303,10 +299,6 @@ export function createSlideData(
   }, input);
 }
 
-export function duplicateSlideData(current: Record<string, unknown>, position: number): Record<string, unknown> {
-  return { ...current, position };
-}
-
 export function mergeStoredResultTemplates(current: unknown, input: ResultTemplates): Record<string, unknown> {
   const result = isObject(current) ? { ...current } : {};
   for (const key of ['interim', 'final'] as const) {
@@ -326,26 +318,22 @@ export function slideRoundId({ data }: StoredEditorSlide): string | undefined {
   return typeof data.roundId === 'string' && data.roundId.length > 0 ? data.roundId : undefined;
 }
 
-/** Structural edits can update just the changed fields unless a field must be removed. */
-export function changedSlides(previous: readonly StoredEditorSlide[], next: readonly StoredEditorSlide[], partial = false) {
+/** Existing slides may be projections. Patch only changed fields, including explicit removals. */
+export function changedSlides(previous: readonly StoredEditorSlide[], next: readonly StoredEditorSlide[]) {
   const stored = new Map(previous.map(slide => [slide.id, slide.data]));
   return next.flatMap(({ id, data }) => {
     const before = stored.get(id);
-    if (isDeepStrictEqual(before, data)) return [];
-    const update = partial && before !== undefined && Object.keys(before).every(key => Object.hasOwn(data, key));
-    const fields = update ? Object.fromEntries(Object.entries(data).filter(([key, value]) => !isDeepStrictEqual(before[key], value))) : data;
-    return [{ id, data: fields, update }];
+    if (!before) return [{ id, data, update: false }];
+    const fields = Object.fromEntries(Object.entries(data).filter(([key, value]) => !isDeepStrictEqual(before[key], value)));
+    for (const key of Object.keys(before)) if (!Object.hasOwn(data, key)) fields[key] = FieldValue.delete();
+    return Object.keys(fields).length ? [{ id, data: fields, update: true }] : [];
   });
 }
 
-export function sortedSlides(slides: readonly StoredEditorSlide[]): readonly StoredEditorSlide[] {
-  const result = [...slides].sort((left, right) => Number(left.data.position) - Number(right.data.position));
-  result.forEach((slide, index) => {
-    if (!Number.isInteger(slide.data.position) || slide.data.position !== index + 1) {
-      throw new QuizEditorError('failed-precondition', 'Slide positions must be unique and contiguous.');
-    }
-  });
-  return result;
+export function assertSlideOrder(slides: readonly StoredEditorSlide[]) {
+  if (slides.some((slide, i) => slide.data.position !== i + 1)) {
+    throw new QuizEditorError('failed-precondition', 'Slide positions must be unique and contiguous.');
+  }
 }
 
 /** Move a slide or its round as an exact block in the presentation order. */

@@ -24,7 +24,6 @@ import {
   assertRevision,
   changedSlides,
   createSlideData,
-  duplicateSlideData,
   isQuestionKind,
   isRoundKind,
   questionTypeForKind,
@@ -32,7 +31,7 @@ import {
   quizDuplicationIdentity,
   quizRevision,
   slideRoundId,
-  sortedSlides,
+  assertSlideOrder,
   moveSlidesBefore,
   mergeStoredResultTemplates,
   validateExistingRoundHeaderTarget,
@@ -64,7 +63,6 @@ const maximumQuizWriteCount = 475;
 type AdminActor = ReturnType<typeof accessActor>;
 
 interface QuizState {
-  readonly quizId: string;
   readonly quizRef: FirebaseFirestore.DocumentReference;
   readonly quiz: Record<string, unknown>;
   readonly revision: number;
@@ -93,33 +91,34 @@ function requiredStoredCount(quiz: Record<string, unknown>, field: string): numb
   return value as number;
 }
 
+// Enough to validate order, regenerate the agenda and repair even unrelated derived questions.
+const structureFields = [
+  'position', 'kind', 'isQuestion', 'roundId', 'roundTitle', 'title', 'text', 'hidden', 'customRoundHeading',
+  'automaticAgenda', 'generatedAgendaSlide', 'questionNumber', 'questionCount', 'design', 'options', 'media',
+  'presentation', 'correctAnswer', 'moderatorNote', 'authoringStatus', 'answerMode',
+];
+
 async function loadQuizState(
-  transaction: Transaction,
-  quizId: string,
-  revision: number,
-  read: AccessRead,
+  transaction: Transaction, quizId: string, revision: number, read: AccessRead, fields?: string[],
 ): Promise<QuizState> {
   const quizRef = db.collection('quizzes').doc(quizId);
-  const quizSnapshot = await read(quizRef);
-  if (!quizSnapshot.exists) throw new QuizEditorError('not-found', 'Quiz was not found.');
-  const quiz = snapshotData(quizSnapshot, 'Quiz');
-  const currentRevision = assertRevision(quiz, revision);
-  const slideSnapshot = await transaction.get(quizRef.collection('slides').orderBy('position').limit(maximumSlideCount + 1));
-  const slides = sortedSlides(slideSnapshot.docs.map((document) => ({
-    id: document.id,
-    data: snapshotData(document, 'Quiz slide'),
-  })));
-  if (slides.length !== requiredStoredCount(quiz, 'slideCount')) {
+  const root = await read(quizRef);
+  if (!root.exists) throw new QuizEditorError('not-found', 'Quiz was not found.');
+  const quiz = snapshotData(root, 'Quiz');
+  assertRevision(quiz, revision);
+  const stream = quizRef.collection('slides').orderBy('position').limit(maximumSlideCount + 1);
+  const { docs } = await transaction.get(fields ? stream.select(...fields) : stream);
+  if (docs.length !== requiredStoredCount(quiz, 'slideCount')) {
     throw new QuizEditorError('failed-precondition', 'Quiz slideCount does not match its ordered slides.');
   }
-  if (slides.length > maximumSlideCount) {
-    throw new QuizEditorError('failed-precondition', 'Quiz is too large for one safe editor transaction.');
-  }
-  return { quizId, quizRef, quiz, revision: currentRevision, slides };
+  if (docs.length > maximumSlideCount) throw new QuizEditorError('failed-precondition', 'Quiz is too large for one safe editor transaction.');
+  const slides = docs.map(doc => ({ id: doc.id, data: snapshotData(doc, 'Quiz slide') }));
+  assertSlideOrder(slides);
+  return { quizRef, quiz, revision, slides };
 }
 
-function editQuiz<T>(quizId: string, revision: number, edit: (tx: Transaction, state: QuizState) => T | Promise<T>) {
-  return runAccessTransaction(db, async (tx, read) => edit(tx, await loadQuizState(tx, quizId, revision, read)));
+function editQuiz<T>(quizId: string, revision: number, edit: (tx: Transaction, state: QuizState) => T | Promise<T>, fields?: string[]) {
+  return runAccessTransaction(db, async (tx, read) => edit(tx, await loadQuizState(tx, quizId, revision, read, fields)));
 }
 
 function storedKind(slide: StoredEditorSlide): EditorSlideKind {
@@ -176,7 +175,7 @@ function updateQuizDetails(
 ): EditorQuizMutationResponse {
   const revision = state.revision + 1;
   transaction.update(state.quizRef, { ...changes, revision, updatedAt: Timestamp.now(), updatedBy: actor.uid });
-  return { quizId: state.quizId, revision, ...stateCounts(state.slides), ...(selectedSlideId === undefined ? {} : { selectedSlideId }) };
+  return { quizId: state.quizRef.id, revision, ...stateCounts(state.slides), ...(selectedSlideId === undefined ? {} : { selectedSlideId }) };
 }
 
 function insertNativeRound(state: QuizState, index: number, roundId: string, title: string, content?: StoredEditorSlide) {
@@ -268,7 +267,7 @@ async function writeDerivedState(
     const existing = storedRounds.get(roundId);
     const round = state.quizRef.collection('rounds').doc(roundId);
     const compare = existing && (editedQuestion || rename || rearranged);
-    if (compare && existing[0]?.data.position === group[0]?.data.position) reads.push(round);
+    if (compare && existing.length === group.length && existing[0]?.data.position === group[0]?.data.position) reads.push(round);
     writes.set(round, {
       position: roundPosition,
       ...(existing ? {} : { type: inferRoundType(questions) }),
@@ -310,7 +309,9 @@ async function writeDerivedState(
     throw new QuizEditorError('failed-precondition', 'Quiz is too large for one safe editor transaction.');
   }
   // An unchanged source slide can still have a missing or incomplete derived record.
-  const docs = reads.length ? await transaction.getAll(...reads) : [];
+  const docs = reads.length ? await transaction.getAll(...reads, {
+    fieldMask: [...new Set([...writes.values()].flatMap(Object.keys))],
+  }) : [];
   const stored = new Map(docs.map(doc => [doc.ref.path, doc.data()]));
   for (const [ref, fields] of writes) {
     const current = stored.get(ref.path);
@@ -335,8 +336,9 @@ async function writeSlideDocuments(
   // Match by ID before returning indices. Only positioning and question numbering can bypass slideView.
   const positions = state.slides.length && options.editedQuestion === undefined && currentMembership().permissions.includes('quiz.read')
     ? new Map(state.slides.map(({ id }, index) => [id, index])) : undefined;
-  for (const { id, data, update } of changedSlides(state.slides, slides, !!(options.rename || options.rearranged || positions))) {
-    if (!update || Object.keys(data).some(key => !['position', 'questionNumber', 'questionCount'].includes(key))) positions?.delete(id);
+  for (const { id, data, update } of changedSlides(state.slides, slides)) {
+    if (positions && Object.entries(data).some(([key, value]) =>
+      typeof value !== 'number' || !['position', 'questionNumber', 'questionCount'].includes(key))) positions.delete(id);
     const ref = state.quizRef.collection('slides').doc(id);
     if (update) transaction.update(ref, data);
     else transaction.set(ref, data);
@@ -361,7 +363,7 @@ async function writeQuizState(
   const slideOrder = await writeSlideDocuments(transaction, state, prepared, options);
   const summary = { revision: state.revision + 1, ...prepared.counts };
   transaction.update(state.quizRef, { ...summary, updatedAt: Timestamp.now(), updatedBy: actor.uid }, options.precondition ?? { exists: true });
-  return { quizId: state.quizId, ...summary, selectedSlideId, ...(slideOrder ? { slideOrder } : {}) };
+  return { quizId: state.quizRef.id, ...summary, selectedSlideId, ...(slideOrder ? { slideOrder } : {}) };
 }
 
 function removeFromRound(
@@ -810,7 +812,7 @@ export const duplicateQuizSlide = quizMutation('duplicateQuizSlide', async (payl
     }
     const { index, slide: source } = requireSlide(state.slides, slideId);
     if (storedKind(source) === 'thank-you') throw new QuizEditorError('failed-precondition', 'The quiz already has a thank-you slide.');
-    const data = duplicateSlideData(source.data, index + 2);
+    const data = { ...source.data };
     if (isRoundKind(storedKind(source))) data.roundId = quizRef.collection('rounds').doc().id;
     const updated = [...state.slides];
     updated.splice(index + 1, 0, { id: duplicateRef.id, data });
@@ -846,7 +848,7 @@ export const deleteQuizSlide = quizMutation('deleteQuizSlide', (payload, actor, 
     removeFromRound(transaction, state, current, updated);
     transaction.delete(state.quizRef.collection('slides').doc(slideId));
     return writeQuizState(transaction, state, updated, actor, (updated[index] ?? updated.at(-1))?.id);
-  });
+  }, structureFields);
 });
 
 function reorder(slides: readonly StoredEditorSlide[], slideId: string, move: ReturnType<typeof requestedSlideMove>, kind: 'slide' | 'question') {
@@ -866,7 +868,7 @@ export const moveQuizSlide = quizMutation('moveQuizSlide', (payload, actor, quiz
   return editQuiz(quizId, revision, (transaction, state) => {
     const updated = reorder(state.slides, slideId, move, 'slide');
     return writeQuizState(transaction, state, updated, actor, slideId);
-  });
+  }, structureFields);
 });
 
 export const updateQuizRound = quizMutation('updateQuizRound', (payload, actor, quizId, revision) => {
@@ -874,7 +876,7 @@ export const updateQuizRound = quizMutation('updateQuizRound', (payload, actor, 
   return editQuiz(quizId, revision, (transaction, state) => {
     const [first] = requireRound(state.slides, rename.id);
     return writeQuizState(transaction, state, state.slides, actor, first?.id, { rename });
-  });
+  }, structureFields);
 });
 
 function insertQuestionsInRound(slides: StoredEditorSlide[], roundId: string, questions: readonly StoredEditorSlide[]) {
@@ -924,7 +926,7 @@ function questionMove(name: 'reorderQuizQuestion' | 'moveQuizQuestionToRound') {
       const result = await writeQuizState(transaction, state, slides, actor, slideId, { rearranged: true });
       if (target) removeFromRound(transaction, state, slide, slides);
       return result;
-    });
+    }, structureFields);
   });
 }
 
@@ -981,7 +983,7 @@ export const moveQuizRound = quizMutation('moveQuizRound', (payload, actor, quiz
       slides = replaceSlots(state.slides, rest);
     }
     return writeQuizState(transaction, state, slides, actor, selected[0]?.id, { rearranged: true });
-  });
+  }, structureFields);
 });
 
 export const removeQuizRound = quizMutation('removeQuizRound', (payload, actor, quizId, revision) => {
@@ -1003,7 +1005,7 @@ export const removeQuizRound = quizMutation('removeQuizRound', (payload, actor, 
     }
     transaction.delete(state.quizRef.collection('rounds').doc(roundId));
     return writeQuizState(transaction, state, kept, actor, movedQuestions[0]?.id ?? kept[0]?.id);
-  });
+  }, structureFields);
 });
 
 /** Native round creation keeps its header and recap in the same bounded transaction. */
@@ -1017,5 +1019,5 @@ export const createQuizRound = quizMutation('createQuizRound', (payload, actor, 
     if (at > state.slides.length) throw new QuizEditorError('invalid-argument', 'Round position is outside the quiz range.');
     const { slides, headerId } = insertNativeRound(state, at, roundId, title);
     return writeQuizState(transaction, state, slides, actor, headerId);
-  });
+  }, structureFields);
 });
