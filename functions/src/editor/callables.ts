@@ -262,13 +262,13 @@ async function writeDerivedState(
   const remove = FieldValue.delete();
   const writes = new Map<FirebaseFirestore.DocumentReference, Record<string, unknown>>();
   const reads: FirebaseFirestore.DocumentReference[] = [];
-  const storedRoundIds = new Set(state.slides.map(slideRoundId));
+  const storedRounds = slidesByRound(state.slides);
   for (const [index, { roundId, group, questions, header, renamed }] of rounds.entries()) {
     const roundPosition = index + 1;
-    const existing = storedRoundIds.has(roundId);
+    const existing = storedRounds.get(roundId);
     const round = state.quizRef.collection('rounds').doc(roundId);
     const compare = existing && (editedQuestion || rename || rearranged);
-    if (compare) reads.push(round);
+    if (compare && existing[0]?.data.position === group[0]?.data.position) reads.push(round);
     writes.set(round, {
       position: roundPosition,
       ...(existing ? {} : { type: inferRoundType(questions) }),
@@ -945,16 +945,32 @@ export const duplicateQuizRound = quizMutation('duplicateQuizRound', (payload, a
 
 export const moveQuizRound = quizMutation('moveQuizRound', (payload, actor, quizId, revision) => {
   const roundId = requiredId(payload, 'roundId');
-  const direction = requestedDirection(payload);
+  const before = payload.beforeRoundId;
+  if (before !== undefined && payload.direction !== undefined) throw new QuizEditorError('invalid-argument', 'Ambiguous round move.');
+  const move = before === undefined ? requestedDirection(payload) : before === null ? null : requiredId(payload, 'beforeRoundId');
   return editQuiz(quizId, revision, (transaction, state) => {
     const groups = slidesByRound(state.slides);
     const selected = groups.get(roundId);
-    const ordered = [...groups.values()];
-    const target = selected && ordered[ordered.indexOf(selected) + direction];
-    if (!selected || !target) throw new QuizEditorError('invalid-argument', 'Round cannot move further.');
-    const replacement = direction === -1 ? [...selected, ...target] : [...target, ...selected];
-    const reordered = replaceSlots(state.slides, replacement);
-    return writeQuizState(transaction, state, reordered, actor, selected[0]?.id);
+    const ids = [...groups.keys()];
+    const from = ids.indexOf(roundId);
+    const order = ids.filter(id => id !== roundId);
+    const to = typeof move === 'number' ? from + move : move === null ? order.length : order.indexOf(move);
+    if (!selected || to < 0 || to > order.length || to === from) throw new QuizEditorError('invalid-argument', 'Round cannot move further.');
+
+    let slides = state.slides;
+    const step = Math.sign(to - from);
+    for (let i = from; i !== to; i += step) {
+      const target = groups.get(ids[i + step]!)!;
+      slides = replaceSlots(slides, step < 0 ? [...selected, ...target] : [...target, ...selected]);
+    }
+    // Interleaved imports can skip a round during a swap. Keep other members in their original order.
+    order.splice(to, 0, roundId);
+    if (typeof move !== 'number' && [...slidesByRound(slides).keys()].some((id, i) => id !== order[i])) {
+      const rest = state.slides.filter(item => slideRoundId(item) && slideRoundId(item) !== roundId);
+      rest.splice(move === null ? rest.length : rest.findIndex(item => slideRoundId(item) === move), 0, ...selected);
+      slides = replaceSlots(state.slides, rest);
+    }
+    return writeQuizState(transaction, state, slides, actor, selected[0]?.id, { rearranged: true });
   });
 });
 

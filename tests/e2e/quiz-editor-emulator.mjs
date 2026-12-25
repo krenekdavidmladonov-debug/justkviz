@@ -538,6 +538,11 @@ async function run() {
   await assertRoundTitleConsistency(duplicatedRoundId, 'Přejmenované syntetické kolo – kopie');
   await assertRoundTitleConsistency('live-round', 'Přejmenované syntetické kolo');
 
+  const roundMove = { quizId, roundId: duplicatedRoundId, expectedRevision: 12 };
+  for (const fields of [{ beforeRoundId: 'missing' }, { beforeRoundId: duplicatedRoundId }, { beforeRoundId: null, direction: 1 }]) {
+    await expectFunctionError(() => invoke('moveQuizRound', { ...roundMove, ...fields }), 'functions/invalid-argument');
+  }
+  assert.equal((await getDocFromServer(quizRef)).data().revision, roundMove.expectedRevision);
   const movedRound = await invoke('moveQuizRound', {
     quizId, roundId: duplicatedRoundId, direction: 1, expectedRevision: 12,
   });
@@ -788,6 +793,20 @@ async function run() {
   const last = await invoke('reorderQuizQuestion', { quizId: legacy.quizId, expectedRevision: 1, slideId: 'c', beforeSlideId: null });
   assert.equal(last.revision, 2);
   assert.deepEqual((await stream.orderBy('position').get()).docs.map(item => item.id), ['a', 'info', 'b', 'c']);
+
+  // A swap with a split round used to skip the requested destination.
+  const split = await seedEmptyQuiz(adminDb, 'Proložená kola');
+  const splitRoot = adminDb.doc(`quizzes/${split.quizId}`);
+  const splitSlides = splitRoot.collection('slides');
+  await splitRoot.update({ slideCount: 5, roundCount: 3, questionCount: 4 });
+  for (const [i, id] of ['a1', 'b1', 'info', 'c1', 'b2'].entries()) {
+    await splitSlides.doc(id).set(editorSlide({ position: i + 1, ...(id === 'info'
+      ? { kind: 'info', isQuestion: false } : { kind: 'free', isQuestion: true, roundId: id[0] }) }));
+  }
+  const exact = await invoke('moveQuizRound', { quizId: split.quizId, expectedRevision: 0, roundId: 'a', beforeRoundId: 'c' });
+  assert.equal(exact.revision, 1);
+  assert.deepEqual((await splitSlides.orderBy('position').get()).docs.map(item => item.id), ['b1', 'a1', 'info', 'c1', 'b2']);
+  assert.equal((await splitRoot.collection('rounds').doc('a').collection('questions').doc('a1').get()).get('sourceSlidePosition'), 2);
 
   const recapQuiz = await seedEmptyQuiz(adminDb, 'Začátek rekapitulací');
   const firstRecap = { quizId: recapQuiz.quizId, expectedRevision: recapQuiz.revision, position: 1, scope: 'first-round',

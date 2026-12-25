@@ -96,9 +96,10 @@ export function EditorOutline({ model, selectedKey, activeDraft, disabled, disab
   async function move(item: DraggedItem, roundId?: string, beforeId?: string) {
     clearDrag();
     if (locked || movePending.current || item.id === beforeId) return;
-    if (item.kind === 'announcement') {
-      const source = presentationSlides.findIndex(slide => slide.id === item.id);
-      if (source < 0 || beforeId === presentationSlides[source + 1]?.id) return;
+    if (item.kind !== 'question') {
+      const items = item.kind === 'round' ? rounds : presentationSlides;
+      const source = items.findIndex(entry => entry.id === item.id);
+      if (source < 0 || beforeId === items[source + 1]?.id) return;
     }
     outlineRef.current?.querySelectorAll<HTMLDetailsElement>('.outline-item-actions[open]').forEach(menu => { menu.open = false; });
     movePending.current = true; setMoving(true);

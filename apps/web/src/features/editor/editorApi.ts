@@ -90,8 +90,8 @@ export const moveQuizQuestionToRound = (quizId: string, expectedRevision: number
   invoke('moveQuizQuestionToRound', { quizId, slideId, targetRoundId, expectedRevision });
 export const duplicateQuizRound = (quizId: string, expectedRevision: number, roundId: string) =>
   invoke('duplicateQuizRound', { quizId, roundId, expectedRevision });
-export const moveQuizRound = (quizId: string, expectedRevision: number, roundId: string, direction: -1 | 1) =>
-  invoke('moveQuizRound', { quizId, roundId, direction, expectedRevision });
+export const moveQuizRound = (quizId: string, expectedRevision: number, roundId: string, move: -1 | 1 | string | null) =>
+  invoke('moveQuizRound', { quizId, roundId, expectedRevision, ...(typeof move === 'number' ? { direction: move } : { beforeRoundId: move }) });
 export const removeQuizRound = (
   quizId: string, expectedRevision: number, roundId: string, mode: 'delete' | 'move', targetRoundId?: string,
 ) => invoke('removeQuizRound', { quizId, roundId, mode, expectedRevision, ...(targetRoundId ? { targetRoundId } : {}) });
