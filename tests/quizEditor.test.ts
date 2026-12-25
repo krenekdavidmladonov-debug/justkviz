@@ -1,4 +1,4 @@
-import { FieldValue } from 'firebase-admin/firestore';
+import { createRequire } from 'node:module';
 import { starterSlides } from '../functions/src/editor/starter';
 import { describe, expect, test } from 'vitest';
 
@@ -19,6 +19,9 @@ import { validateQuizMetadata, validateSlideDesign, validatePrintTemplate } from
 import { mergeStoredResultTemplates, validateExistingRoundHeaderTarget } from '../functions/src/editor/model';
 import { normalizeSlideDesign, resolveSlideDesign, visibleSlidePosition, normalizePrintTemplate, mergeStoredPrintTemplate, resolveLegacySlideAppearance } from '../packages/quiz-domain/src/index';
 import { slideView } from '../functions/src/access/slide-view';
+
+const requireFromFunctions = createRequire(new URL('../functions/package.json', import.meta.url));
+const { FieldValue } = requireFromFunctions('firebase-admin/firestore') as { FieldValue: { delete(): unknown } };
 
 function slideInput(overrides: Record<string, unknown> = {}) {
   return {
