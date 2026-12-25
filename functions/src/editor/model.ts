@@ -322,10 +322,20 @@ export function mergeStoredResultTemplates(current: unknown, input: ResultTempla
   return result;
 }
 
-/** Compare the final document including numbering, generated agenda and any legacy fields. */
-export function changedSlides(previous: readonly StoredEditorSlide[], next: readonly StoredEditorSlide[]) {
+export function slideRoundId({ data }: StoredEditorSlide): string | undefined {
+  return typeof data.roundId === 'string' && data.roundId.length > 0 ? data.roundId : undefined;
+}
+
+/** Structural edits can update just the changed fields unless a field must be removed. */
+export function changedSlides(previous: readonly StoredEditorSlide[], next: readonly StoredEditorSlide[], partial = false) {
   const stored = new Map(previous.map(slide => [slide.id, slide.data]));
-  return next.filter(slide => !isDeepStrictEqual(stored.get(slide.id), slide.data));
+  return next.flatMap(({ id, data }) => {
+    const before = stored.get(id);
+    if (isDeepStrictEqual(before, data)) return [];
+    const update = partial && before !== undefined && Object.keys(before).every(key => Object.hasOwn(data, key));
+    const fields = update ? Object.fromEntries(Object.entries(data).filter(([key, value]) => !isDeepStrictEqual(before[key], value))) : data;
+    return [{ id, data: fields, update }];
+  });
 }
 
 export function sortedSlides(slides: readonly StoredEditorSlide[]): readonly StoredEditorSlide[] {
@@ -350,7 +360,7 @@ export function moveSlidesBefore(
   }
   const source = slides.find(slide => slide.id === slideId);
   if (!source) throw new QuizEditorError('not-found', 'Quiz slide was not found.');
-  const roundId = typeof source.data.roundId === 'string' && source.data.roundId.length > 0 ? source.data.roundId : undefined;
+  const roundId = slideRoundId(source);
   if (moveRound && (roundId === undefined || source.data.isQuestion === true
     || !(isRoundKind(source.data.kind as EditorSlideKind) || source.data.kind === 'intro'))) {
     throw new QuizEditorError('invalid-argument', 'Moving a round requires its introduction slide.');

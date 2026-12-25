@@ -152,6 +152,11 @@ describe('quiz editor lossless model', () => {
     next[2]!.data.legacy.keep = false;
     next.push({ id: 'new', data: { ...stored[1]!.data } });
     expect(changedSlides(stored, next).map(s => s.id)).toEqual(['0', '1', '2', '20', 'new']);
+    const writes = changedSlides(stored, next, true);
+    expect(writes[1]).toEqual({ id: '1', data: { position: 63 }, update: true });
+    expect(writes.at(-1)).toEqual({ ...next.at(-1), update: false });
+    const stale = [{ id: '0', data: { ...stored[0]!.data, questionNumber: 1 } }];
+    expect(changedSlides(stale, [stored[0]!], true)).toEqual([{ ...stored[0], update: false }]);
   });
 
   test.each([

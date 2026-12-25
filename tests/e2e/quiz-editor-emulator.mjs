@@ -496,10 +496,13 @@ async function run() {
   assert.equal((await getDoc(slideRef('slide-001'))).data().kind, 'intro');
   await assertRoundTitleConsistency('live-round', 'Přejmenované syntetické kolo');
 
+  const otherQuestion = adminDb.doc(derivedQuestion.ref.path);
+  await otherQuestion.delete();
   const reorderedQuestion = await invoke('reorderQuizQuestion', {
     quizId, slideId: 'slide-002', direction: 1, expectedRevision: 9,
   });
   assert.equal(reorderedQuestion.revision, 10);
+  assert.equal((await otherQuestion.get()).get('prompt'), derivedQuestion.data().prompt);
   const reorderedLiveQuestions = (await getDocs(query(collection(quizRef, 'slides'), orderBy('position')))).docs
     .filter((item) => item.data().roundId === 'live-round' && item.data().isQuestion === true);
   assert.equal(reorderedLiveQuestions[1].id, 'slide-002');
