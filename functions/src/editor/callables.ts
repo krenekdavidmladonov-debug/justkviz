@@ -152,12 +152,10 @@ function requireRound(slides: readonly StoredEditorSlide[], roundId: string, mes
   return members;
 }
 
+const questionsOf = (slides: readonly StoredEditorSlide[]) => slides.filter(slide => slide.data.isQuestion === true);
+
 function stateCounts(slides: readonly StoredEditorSlide[], roundCount = slidesByRound(slides).size) {
-  return {
-    slideCount: slides.length,
-    questionCount: slides.filter((slide) => slide.data.isQuestion === true).length,
-    roundCount,
-  };
+  return { slideCount: slides.length, questionCount: questionsOf(slides).length, roundCount };
 }
 
 function currentQuizResponse(quizId: string, quiz: Record<string, unknown>): EditorQuizMutationResponse {
@@ -221,7 +219,7 @@ function slidesByRound(slides: readonly StoredEditorSlide[]) {
 function prepareSlides(slides: readonly StoredEditorSlide[], rename?: QuizWriteOptions['rename']) {
   const positioned = slides.map(({ id, data }, index): StoredEditorSlide => ({ id, data: { ...data, position: index + 1 } }));
   const rounds = [...slidesByRound(positioned)].map(([roundId, group]) => {
-    const questions = group.filter(slide => slide.data.isQuestion === true);
+    const questions = questionsOf(group);
     const { header, title } = storedRoundDetails(group);
     const renamed = rename?.id === roundId;
     const roundTitle = renamed ? rename.title : title;
@@ -266,8 +264,8 @@ async function writeDerivedState(
     const roundPosition = index + 1;
     const existing = storedRounds.get(roundId);
     const round = state.quizRef.collection('rounds').doc(roundId);
-    const compare = existing && (editedQuestion || rename || rearranged);
-    if (compare && existing.length === group.length && existing[0]?.data.position === group[0]?.data.position) reads.push(round);
+    const original = editedQuestion || rename || rearranged ? existing : undefined;
+    if (original?.length === group.length && original[0]?.data.position === group[0]?.data.position) reads.push(round);
     writes.set(round, {
       position: roundPosition,
       ...(existing ? {} : { type: inferRoundType(questions) }),
@@ -281,12 +279,14 @@ async function writeDerivedState(
       }),
     });
 
+    // A transfer can change the number within a round without moving the slide in the quiz.
+    const previous = original ? questionsOf(original) : [];
     questions.forEach((slide, index) => {
       const presentation = isObject(slide.data.presentation) ? slide.data.presentation : {};
       const field = (key: string, source = presentation) => Object.hasOwn(source, key) ? source[key] : remove;
       const ref = round.collection('questions').doc(slide.id);
-      // New or shifted questions already need a write for their source position.
-      if (compare && slide.id !== editedQuestion && state.slides[Number(slide.data.position) - 1]?.id === slide.id) reads.push(ref);
+      const prior = previous[index];
+      if (prior?.id === slide.id && prior.data.position === slide.data.position && slide.id !== editedQuestion) reads.push(ref);
       writes.set(ref, {
         position: index + 1,
         prompt: typeof slide.data.text === 'string' && slide.data.text.length > 0
@@ -352,12 +352,8 @@ async function writeSlideDocuments(
 }
 
 async function writeQuizState(
-  transaction: Transaction,
-  state: QuizState,
-  slides: readonly StoredEditorSlide[],
-  actor: AdminActor,
-  selectedSlideId: string | undefined,
-  options: QuizWriteOptions = {},
+  transaction: Transaction, state: QuizState, slides: readonly StoredEditorSlide[],
+  actor: AdminActor, selectedSlideId: string | undefined, options: QuizWriteOptions = {},
 ): Promise<EditorQuizMutationResponse> {
   const prepared = prepareSlides(slides, options.rename);
   const slideOrder = await writeSlideDocuments(transaction, state, prepared, options);
@@ -446,7 +442,7 @@ async function readQuizCopyContent(transaction: Transaction, read: AccessRead, q
   const rebind = (data: Record<string, unknown>) => rebindQuizCopyMedia(data, quizId, targetId, assetIds);
   const rounds = await Promise.all(roundSnapshot.docs.map(async (round) => {
     const data = snapshotData(round, 'Quiz round');
-    const knownQuestions = new Set(groups.get(round.id)!.filter(slide => slide.data.isQuestion === true).map(slide => slide.id));
+    const knownQuestions = new Set(questionsOf(groups.get(round.id)!).map(slide => slide.id));
     const questions = await transaction.get(round.ref.collection('questions').limit(knownQuestions.size + 1));
     if (questions.size !== knownQuestions.size || questions.docs.some(question => !knownQuestions.has(question.id))) {
       throw new QuizEditorError('failed-precondition', 'Quiz round questions do not match its stored slides.');
@@ -994,7 +990,7 @@ export const removeQuizRound = quizMutation('removeQuizRound', (payload, actor, 
     const source = requireRound(state.slides, roundId);
     if (targetRoundId === roundId) throw new QuizEditorError('invalid-argument', 'Target round must be different.');
     const kept = state.slides.filter(slide => slideRoundId(slide) !== roundId);
-    const movedQuestions = targetRoundId === undefined ? [] : source.filter(slide => slide.data.isQuestion === true);
+    const movedQuestions = targetRoundId === undefined ? [] : questionsOf(source);
     if (targetRoundId !== undefined) insertQuestionsInRound(kept, targetRoundId, movedQuestions);
     if (kept.length === 0) throw new QuizEditorError('failed-precondition', 'A quiz must keep at least one slide.');
     for (const slide of source) {
