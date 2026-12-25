@@ -790,8 +790,17 @@ async function run() {
   const ordered = (await stream.orderBy('position').get()).docs;
   assert.deepEqual(ordered.map(item => item.id), ['c', 'info', 'a', 'b']);
   assert.ok(ordered.every(item => item.get('roundTitle') === 'a'));
+  const editor = extra => invoke('readAccessData', { operation: 'editor', quizId: legacy.quizId, ...extra });
+  const { viewKey } = await editor();
   const last = await invoke('reorderQuizQuestion', { quizId: legacy.quizId, expectedRevision: 1, slideId: 'c', beforeSlideId: null });
   assert.equal(last.revision, 2);
+  assert.deepEqual(last.slideOrder, [[2, 1, 3], [1], [3, 2, 3], [0, 3, 3]]);
+  const refresh = { viewKey, revision: last.revision, positions: [] };
+  assert.deepEqual((await editor(refresh)).changed, []);
+  const full = await editor();
+  assert.deepEqual((await editor({ ...refresh, positions: [2] })).changed, [full.slides[1]]);
+  assert.deepEqual(await editor({ ...refresh, revision: first.revision }), full);
+  assert.deepEqual(await editor({ ...refresh, viewKey: 'outdated' }), full);
   assert.deepEqual((await stream.orderBy('position').get()).docs.map(item => item.id), ['a', 'info', 'b', 'c']);
 
   // A swap with a split round used to skip the requested destination.

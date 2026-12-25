@@ -53,17 +53,19 @@ function applyChanges(quiz: EditorQuiz, changes: readonly PendingEditorEntry[]) 
   return slides.sort((a, b) => a.position - b.position);
 }
 
+type EditorApi = typeof import('./editorApi');
 interface SaveOperations {
   readonly signal?: AbortSignal;
-  updateSlide(quizId: string, revision: number, slide: EditorSlide): Promise<EditorMutationResponse>;
-  createSlide(quizId: string, revision: number, position: number, slide: EditorSlide, scope?: 'quiz' | 'first-round', roundId?: string): Promise<EditorMutationResponse>;
-  updateRound(quizId: string, revision: number, roundId: string, title: string): Promise<EditorMutationResponse>;
-  updateMetadata(quizId: string, revision: number, title: string, description: string, appearance: EditorAppearance, defaultDesign?: SlideDesign, resultTemplates?: ResultTemplates, printTemplate?: PrintTemplate): Promise<EditorMutationResponse>;
+  readonly updateSlide: EditorApi['updateQuizSlide'];
+  readonly createSlide: EditorApi['createQuizSlide'];
+  readonly updateRound: EditorApi['updateQuizRound'];
+  readonly updateMetadata: EditorApi['updateQuizMetadata'];
 }
 
 /** Acknowledge each revision separately: a later failure must not resend earlier writes. */
 export async function saveEditorEntries(base: EditorQuiz, pending: EditorEntries, metadata: PendingMetadata | null, operations: SaveOperations) {
   let quiz = base;
+  let result: EditorMutationResponse | undefined;
   const remaining = { ...pending };
   const created: Record<string, string> = {};
   let metadataPending = metadata !== null;
@@ -77,7 +79,7 @@ export async function saveEditorEntries(base: EditorQuiz, pending: EditorEntries
         const scope = entry.pendingCreate?.semanticKey.startsWith('system:') ? 'quiz'
           : entry.draft.isQuestion && !roundId && quiz.roundCount === 0 ? 'first-round' : undefined;
         operations.signal?.throwIfAborted();
-        const result = entry.pendingCreate === null
+        result = entry.pendingCreate === null
           ? await operations.updateSlide(quiz.id, quiz.revision, entry.draft)
           : await operations.createSlide(quiz.id, quiz.revision, entry.pendingCreate.position, entry.draft, scope, roundId);
         const slide = { ...entry.draft, id: result.selectedSlideId ?? entry.draft.id };
@@ -89,7 +91,7 @@ export async function saveEditorEntries(base: EditorQuiz, pending: EditorEntries
       }
       if (entry.dirtyRound && entry.roundId !== undefined) {
         operations.signal?.throwIfAborted();
-        const result = await operations.updateRound(quiz.id, quiz.revision, entry.roundId, entry.roundTitle.trim());
+        result = await operations.updateRound(quiz.id, quiz.revision, entry.roundId, entry.roundTitle.trim());
         applied.push(entry);
         quiz = { ...quiz, ...result, id: quiz.id };
         entry = { ...entry, dirtyRound: false }; remaining[key] = entry;
@@ -98,7 +100,7 @@ export async function saveEditorEntries(base: EditorQuiz, pending: EditorEntries
     }
     if (metadata !== null) {
       operations.signal?.throwIfAborted();
-      const result = await operations.updateMetadata(quiz.id, quiz.revision, metadata.title.trim(), metadata.description, metadata.appearance, metadata.defaultDesign, metadata.resultTemplates, metadata.printTemplate);
+      result = await operations.updateMetadata(quiz.id, quiz.revision, metadata.title.trim(), metadata.description, metadata.appearance, metadata.defaultDesign, metadata.resultTemplates, metadata.printTemplate);
       quiz = { ...quiz, ...result, title: metadata.title.trim(), description: metadata.description, defaultAppearance: metadata.appearance, ...(metadata.defaultDesign === undefined ? {} : { defaultDesign: metadata.defaultDesign }), ...(metadata.resultTemplates === undefined ? {} : { resultTemplates: metadata.resultTemplates }), ...(metadata.printTemplate === undefined ? {} : { printTemplate: metadata.printTemplate }) };
       metadataPending = false;
     }
@@ -108,5 +110,5 @@ export async function saveEditorEntries(base: EditorQuiz, pending: EditorEntries
   // Apply only confirmed edits, in order, and keep the server's counts even after a partial save.
   if (applied.length) quiz = { ...quiz, slides: applyChanges(base, applied) };
   const acknowledged = applied.length + Number(metadata !== null && !metadataPending);
-  return { quiz, remaining, metadataPending, created, acknowledged, error };
+  return { quiz, remaining, metadataPending, created, acknowledged, error, change: result };
 }

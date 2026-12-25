@@ -105,16 +105,23 @@ export const readAccessData = onCall({ region: 'europe-west1', cors: true, maxIn
       const quizId = id(data.quizId), resource: Resource = { kind: 'quiz', id: quizId };
       const member = await authorize(request.auth, ['quiz.read'], resource, tx);
       const ref = db().doc(`quizzes/${quizId}`);
+      const answers = member.permissions.includes('quiz.answers.read'), notes = member.permissions.includes('quiz.notes.read');
+      const viewKey = data.operation === 'editor' && createHash('sha256').update(JSON.stringify([quizId, member.uid, member.version, answers, notes])).digest('hex');
+      const snapshot = tx.get(ref);
+      // The membership and revision must still match in this transaction, even for an empty slide request.
+      const positions = viewKey && data.viewKey === viewKey && Array.isArray(data.positions)
+        && data.positions.length <= 30 && data.positions.every(p => Number.isInteger(p) && p > 0 && p <= 400)
+        && Number.isInteger(data.revision) && data.revision === (await snapshot).get('revision') ? data.positions : undefined;
+      const stream = ref.collection('slides').orderBy('position').limit(401);
       const [quiz, slides, rounds] = await Promise.all([
-        tx.get(ref),
-        tx.get(ref.collection('slides').orderBy('position').limit(401)),
+        snapshot,
+        positions?.length === 0 ? [] : tx.get(positions ? stream.where('position', 'in', positions) : stream).then(s => s.docs),
         data.operation === 'editor' || data.operation === 'quiz'
           ? tx.get(ref.collection('rounds').orderBy('position').limit(401).select(...(data.operation === 'editor' ? ['title'] : roundFields))).then(snapshot => snapshot.docs) : [],
       ]);
       const root = stored(quiz);
-      if (slides.size > 400) throw new HttpsError('resource-exhausted', 'Kvíz je příliš velký.');
-      const answers = member.permissions.includes('quiz.answers.read'), notes = member.permissions.includes('quiz.notes.read');
-      const mapped = slides.docs.map(d => slideView(d.id, d.data(), answers, notes));
+      if (slides.length > 400) throw new HttpsError('resource-exhausted', 'Kvíz je příliš velký.');
+      const mapped = slides.map(d => slideView(d.id, d.data(), answers, notes));
       if (data.operation === 'quizSlides') return wire(mapped);
       if (data.operation === 'mediaAssets') {
         const assets = await tx.get(ref.collection('mediaAssets').limit(201));
@@ -126,7 +133,9 @@ export const readAccessData = onCall({ region: 'europe-west1', cors: true, maxIn
       if (data.operation === 'editor') {
         const titles = new Map(rounds.map(d => [d.id, String(d.data().title ?? '')]));
         const editorSlides = mapped.map(s => s.roundTitle !== undefined || !s.roundId ? s : { ...s, roundTitle: titles.get(s.roundId) });
-        return wire({ ...mapEditorQuiz(quizId, root, editorSlides), scoringRounds: scoringRoundsFromSlides(mapped, rounds.map(row => row.id)) });
+        const roundIds = rounds.map(row => row.id);
+        if (positions) return wire({ changed: editorSlides, roundIds, viewKey });
+        return wire({ ...mapEditorQuiz(quizId, root, editorSlides), scoringRounds: scoringRoundsFromSlides(mapped, roundIds), viewKey });
       }
       const roundViews = [], batchSize = 8;
       for (let i = 0; i < rounds.length; i += batchSize) {

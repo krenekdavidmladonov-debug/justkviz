@@ -91,6 +91,11 @@ test('drag in left outline changes order and rounds without leaving the editor',
     await secondRound(f); await page.setViewportSize({ width: 1600, height: 1200 }); await page.reload(); await openRounds(page);
     await expect(page.getByRole('button', { name:'Storyboard', exact:true })).toHaveCount(0);
     await select(page, 0); await expect(prompt(page)).toHaveValue('a');
+    const refreshes = [];
+    page.on('response', response => {
+      if (!response.url().endsWith('/readAccessData') || response.request().method() !== 'POST') return;
+      if (response.request().postDataJSON().data.operation === 'editor') refreshes.push(response.json().then(body => body.result.changed?.length));
+    });
     await dragAt(page,'a','b',0.75);
     await expect.poll(() => order(page)).toEqual(['b','a','c','d']);
     await expect(prompt(page)).toHaveValue('a');
@@ -102,7 +107,7 @@ test('drag in left outline changes order and rounds without leaving the editor',
     await question(page,'a').focus(); await page.keyboard.press('Alt+ArrowDown');
     await expect.poll(() => order(page)).toEqual(['b','c','a','d']);
     await expect(question(page,'a')).toBeFocused();
-    // The assertions above verify interaction without capturing private editor content.
+    expect(await Promise.all(refreshes)).toEqual([0, 1, 0]);
   } finally { await f.identity.dispose(); }
 });
 

@@ -369,10 +369,10 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     setError(null);
   }, [setSelectedKey]);
 
-  const reload = useCallback(async (preferredKey = 'quiz', preferredSlideId?: string): Promise<EditorQuiz | null> => {
+  const reload = useCallback(async (preferredKey = 'quiz', preferredSlideId?: string, ...refresh: [base?: EditorQuiz, change?: EditorMutationResponse]): Promise<EditorQuiz | null> => {
     const attempt = ++loadGeneration.current;
     try {
-      const loaded = quizId ? await getEditorQuiz(quizId) : null;
+      const loaded = quizId ? await getEditorQuiz(quizId, ...refresh) : null;
       if (attempt !== loadGeneration.current) return null;
       if (loaded === null) {
         setError(quizId ? 'Kvíz nebyl nalezen.' : 'Kvíz nelze otevřít, protože chybí jeho identifikátor.');
@@ -515,7 +515,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
       }
       if (result.acknowledged > 0) setLastSavedAt(new Date());
       const complete = result.quiz.slides.length === result.quiz.slideCount;
-      const refreshed = await reload(selectedKey, selectedKey.startsWith('system:') ? undefined : createdId);
+      const refreshed = await reload(selectedKey, selectedKey.startsWith('system:') ? undefined : createdId, base, result.change);
       if (signal.aborted) return null;
       if (refreshed === null && result.acknowledged > 0) {
         setError(null);
@@ -589,7 +589,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
   }
 
   async function mutate(
-    action: (current: EditorQuiz, signal: AbortSignal) => Promise<{ readonly selectedSlideId?: string } | void>,
+    action: (current: EditorQuiz, signal: AbortSignal) => Promise<EditorMutationResponse | undefined>,
     { key = selectedKey, save = false, move }: { key?: string; save?: boolean; move?: boolean } = {},
   ): Promise<boolean> {
     if (quiz === null || editingDisabled || (dirty && !save) || isBusy()) return false;
@@ -598,11 +598,10 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
     setError(null);
     setSaveFailed(false);
     return runSaving(async signal => {
-      let selectedSlideId: string | undefined;
+      let result: EditorMutationResponse | undefined;
       let failure: string | undefined;
       try {
-        const result = await action(current, signal);
-        if (!move) selectedSlideId = result?.selectedSlideId;
+        result = await action(current, signal);
       } catch (error) {
         const code = (error as { code?: string })?.code;
         if (!move && !['functions/internal', 'functions/unavailable', 'functions/deadline-exceeded', 'functions/unknown'].includes(code ?? '')) {
@@ -615,7 +614,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
       }
       if (signal.aborted) return false;
       setRemoval(null);
-      if (await reload(key, selectedSlideId) === null) {
+      if (await reload(key, move ? undefined : result?.selectedSlideId, current, result) === null) {
         if (move) setSelectedKey(key);
         setError(null);
         setRefreshFailure(!failure ? 'structure' : move ? 'unconfirmed-move' : 'unconfirmed-change');

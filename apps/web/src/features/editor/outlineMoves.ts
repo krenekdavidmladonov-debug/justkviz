@@ -12,6 +12,7 @@ export async function moveOutlineQuestion(quiz: EditorQuiz, id: string, targetRo
   if (transfer && !targetRoundId) throw new Error('Otázku lze přesunout pouze do existujícího kola.');
   if (!transfer && questions[questions.indexOf(source) + 1]?.id === beforeId) return;
   signal?.throwIfAborted();
-  await reorderQuizQuestion(quiz.id, quiz.revision, id, { beforeSlideId: beforeId ?? null, ...(transfer ? { targetRoundId } : {}) });
+  const result = await reorderQuizQuestion(quiz.id, quiz.revision, id, { beforeSlideId: beforeId ?? null, ...(transfer ? { targetRoundId } : {}) });
   signal?.throwIfAborted();
+  return result;
 }

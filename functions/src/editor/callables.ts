@@ -74,7 +74,7 @@ interface QuizState {
 type SlideWriteState = Pick<QuizState, 'quizRef' | 'revision' | 'slides'>;
 interface QuizWriteOptions {
   precondition?: FirebaseFirestore.Precondition;
-  editedQuestion?: string;
+  editedQuestion?: string | null;
   rearranged?: boolean;
   rename?: { id: string; title: string };
 }
@@ -332,11 +332,21 @@ async function writeSlideDocuments(
     for (const slide of agendas) slide.data.options = agenda;
   }
   await writeDerivedState(transaction, state, prepared, options);
-  for (const { id, data, update } of changedSlides(state.slides, slides, !!(options.rename || options.rearranged))) {
+  // Match by ID before returning indices. Only positioning and question numbering can bypass slideView.
+  const positions = state.slides.length && options.editedQuestion === undefined && currentMembership().permissions.includes('quiz.read')
+    ? new Map(state.slides.map(({ id }, index) => [id, index])) : undefined;
+  for (const { id, data, update } of changedSlides(state.slides, slides, !!(options.rename || options.rearranged || positions))) {
+    if (!update || Object.keys(data).some(key => !['position', 'questionNumber', 'questionCount'].includes(key))) positions?.delete(id);
     const ref = state.quizRef.collection('slides').doc(id);
     if (update) transaction.update(ref, data);
     else transaction.set(ref, data);
   }
+  return positions && slides.map(({ id, data }) => {
+    const index = positions.get(id);
+    if (index === undefined || (data.roundId && typeof data.roundTitle !== 'string')) return null;
+    return typeof data.questionNumber === 'number' && typeof data.questionCount === 'number'
+      ? [index, data.questionNumber, data.questionCount] as const : [index] as const;
+  });
 }
 
 async function writeQuizState(
@@ -348,10 +358,10 @@ async function writeQuizState(
   options: QuizWriteOptions = {},
 ): Promise<EditorQuizMutationResponse> {
   const prepared = prepareSlides(slides, options.rename);
-  await writeSlideDocuments(transaction, state, prepared, options);
+  const slideOrder = await writeSlideDocuments(transaction, state, prepared, options);
   const summary = { revision: state.revision + 1, ...prepared.counts };
   transaction.update(state.quizRef, { ...summary, updatedAt: Timestamp.now(), updatedBy: actor.uid }, options.precondition ?? { exists: true });
-  return { quizId: state.quizId, ...summary, selectedSlideId };
+  return { quizId: state.quizId, ...summary, selectedSlideId, ...(slideOrder ? { slideOrder } : {}) };
 }
 
 function removeFromRound(
@@ -709,7 +719,7 @@ export const updateQuizSlide = quizMutation('updateQuizSlide', (payload, actor, 
     }
     const slides = [...state.slides];
     slides[index] = { id: slideId, data };
-    const editedQuestion = roundId && current.data.isQuestion === true && data.isQuestion === true ? slideId : undefined;
+    const editedQuestion = roundId && current.data.isQuestion === true && data.isQuestion === true ? slideId : null;
     return writeQuizState(transaction, state, slides, actor, slideId, { editedQuestion });
   });
 });
