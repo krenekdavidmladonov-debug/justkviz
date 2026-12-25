@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useModalDialog } from '../../ui/useModalDialog';
+import { useRef, useState } from 'react';
 
 import { quizTrashError, trashQuiz, type QuizTrashResult } from './quizTrashApi';
 import type { QuizSummary } from './types';
@@ -9,19 +10,10 @@ export function QuizTrashDialog({ quiz, onClose, onDeleted, onReload }: {
   readonly onDeleted: (result: QuizTrashResult) => void;
   readonly onReload: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useModalDialog();
   const busy = useRef(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    const modal = dialog.current;
-    const previous = document.activeElement;
-    modal?.showModal();
-    return () => {
-      modal?.close();
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
-    };
-  }, []);
   const submit = async () => {
     if (busy.current) return;
     busy.current = true;

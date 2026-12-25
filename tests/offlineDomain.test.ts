@@ -165,6 +165,9 @@ describe('offline authority and scoring state machine', () => {
     expect(calculateOfflineResults(manifest, state.scores, 'round-1').missing).toHaveLength(10);
     expect(() => apply(state, { type: 'results', payload: { throughRoundId: 'round-1', final: false, page: 0 } })).toThrow();
     const zeros = state.scores.map(score => ({ ...score, halfPoints: 0 }));
+    const first = state.scores[0]!;
+    expect(calculateOfflineResults(manifest, [first, ...zeros], 'round-2').missing)
+      .toEqual([{ teamId: first.teamId, roundId: first.roundId }]);
     expect(calculateOfflineResults(manifest, zeros, 'round-2')).toMatchObject({ complete: true, missing: [] });
     expect(calculateOfflineResults(manifest, zeros, 'round-2').rows.every(row => row.rank === 1 && row.halfPoints === 0)).toBe(true);
   });

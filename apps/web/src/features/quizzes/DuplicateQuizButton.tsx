@@ -1,3 +1,4 @@
+import { useModalDialog } from '../../ui/useModalDialog';
 import { scopeAllows } from '@filmovy-kviz/quiz-domain';
 import { FunctionsError } from 'firebase/functions';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
@@ -52,22 +53,13 @@ function DuplicateQuizDialog({ quiz, storageKey, entryKey, onClose }: {
 }) {
   const navigate = useNavigate();
   const titleId = useId();
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useModalDialog();
   const busy = useRef(false);
   const [attempt, setAttempt] = useState(() => pendingAttempt(storageKey));
   const [title, setTitle] = useState(attempt?.title ?? `${quiz.title.slice(0, 292)} (kopie)`);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
 
-  useEffect(() => {
-    const modal = dialog.current;
-    const previous = document.activeElement;
-    modal?.showModal();
-    return () => {
-      modal?.close();
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
-    };
-  }, []);
 
   async function submit(event: FormEvent) {
     event.preventDefault();

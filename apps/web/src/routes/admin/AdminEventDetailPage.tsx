@@ -1,12 +1,13 @@
+import { useEventClock } from '../../features/events/useEventClock';
 import { GuideLink } from '../../ui/GuideLink';
 import { EventQuizChangeDialog } from '../../features/events/EventQuizChangeDialog';
 import { ResetEventScoresAction } from '../../features/events/ResetEventScoresAction';
 import { eventQuizMutationProblem, eventDisposition, eventOperational, pragueDateTime } from '@filmovy-kviz/quiz-domain';
-import { EventActions, lifecycleLabels } from '../../features/events/EventActions';
+import { EventActions } from '../../features/events/EventActions';
 import { teamEmailEnabled } from '../../features/events/teamEmailCapability';
 import { EventLiveButton } from '../../features/leaderboard/EventLiveButton';
 import { RefereeAccessPanel } from '../../features/referee/RefereeAccessPanel';
-import { runQuizPreflight, type EditorQuiz, type PreflightResult } from '@filmovy-kviz/quiz-domain';
+import { runQuizPreflight, type EditorQuiz } from '@filmovy-kviz/quiz-domain';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 
@@ -24,7 +25,7 @@ import { EventPublicationButton } from '../../features/events/EventPublicationBu
 import { LocalEventMediaPanel } from '../../features/events/LocalEventMediaPanel';
 import { localEventMediaAvailable } from '../../features/events/localEventMediaApi';
 import { OfflinePreparationLink } from '../../features/offline/OfflinePreparationLink';
-import { eventCapacity, eventDateLabel, registrationPresentation } from '../../features/events/eventPresentation';
+import { eventCapacity, eventDateLabel, lifecycleLabels, registrationPresentation } from '../../features/events/eventPresentation';
 import { RegistrationSharePanel } from '../../features/events/RegistrationSharePanel';
 import { getEvent } from '../../features/events/eventRepository';
 import type { EventFormValues, EventRecord } from '../../features/events/types';
@@ -39,7 +40,9 @@ const EventTeamMessagePanel = teamEmailEnabled
   ? lazy(() => import('../../features/events/EventTeamMessagePanel').then(module => ({ default: module.EventTeamMessagePanel })))
   : null;
 
-const localDateTime = pragueDateTime;
+function checkQuiz(quiz: EditorQuiz) {
+  return { id: quiz.id, title: quiz.title, revision: quiz.revision, preflight: runQuizPreflight(quiz) };
+}
 
 function formValues(event: EventRecord): EventFormValues {
   const pricing = event.pricing ?? defaultEventPricing;
@@ -50,7 +53,7 @@ function formValues(event: EventRecord): EventFormValues {
     title: event.title,
     description: event.description ?? '',
     utcOffset: new Intl.DateTimeFormat('en', { timeZone: 'Europe/Prague', timeZoneName: 'shortOffset' }).format(event.startsAt).includes('GMT+2') ? '+02:00' : '+01:00',
-    startsAt: localDateTime(event.startsAt),
+    startsAt: pragueDateTime(event.startsAt),
     timeZone: event.timeZone,
     venueName: event.venue.name,
     publicLocation: event.venue.publicLocation,
@@ -68,22 +71,21 @@ export function AdminEventDetailPage() {
 
 function EventDetail({ eventId }: { eventId: string | undefined }) {
   const navigate = useNavigate();
-  const { hash } = useLocation();
+  const { hash, key } = useLocation();
   const { can, currentUser, membership } = useAuth();
   const canChooseQuiz = can('event.manage') && can('quiz.read') && can('quiz.export') && can('quiz.answers.read') && can('quiz.notes.read');
   const [event, setEvent] = useState<EventRecord | null>(null);
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 15000); return () => window.clearInterval(timer); }, []);
+  const [now, setNow] = useEventClock();
   const [values, setValues] = useState<EventFormValues | null>(null);
   const [quizzes, setQuizzes] = useState<readonly QuizSummary[]>([]);
   const [quizzesLoading, setQuizzesLoading] = useState(false);
   const [quizzesError, setQuizzesError] = useState(false);
   const [selectedQuizId, setSelectedQuizId] = useState('');
-  const [selectedQuiz, setSelectedQuiz] = useState<EditorQuiz | null>(null);
+  const [selectedQuiz, setSelectedQuiz] = useState<ReturnType<typeof checkQuiz> | null>(null);
   const [quizLoading, setQuizLoading] = useState(false);
   const [quizError, setQuizError] = useState<string | null>(null);
   const [quizRefresh, setQuizRefresh] = useState(0);
-  const [preflight, setPreflight] = useState<PreflightResult | null>(null);
+  const preflight = selectedQuiz?.preflight;
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -134,8 +136,10 @@ function EventDetail({ eventId }: { eventId: string | undefined }) {
     void load();
   }, [load]);
   useEffect(() => {
-    if (!loading && hash === '#event-quiz') document.getElementById('event-quiz')?.scrollIntoView({ block: 'start' });
-  }, [hash, loading]);
+    if (!loading && ['#event-quiz', '#event-edit', '#event-referee', '#event-starts-at'].includes(hash)) {
+      document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' });
+    }
+  }, [hash, key, loading]);
   useEffect(() => {
     let current = true;
     setQuizzes([]);
@@ -150,7 +154,6 @@ function EventDetail({ eventId }: { eventId: string | undefined }) {
   }, [quizEditable, eventId]);
   useEffect(() => {
     let current = true;
-    setPreflight(null);
     setSelectedQuiz(null);
     setQuizError(null);
     setQuizLoading(false);
@@ -159,8 +162,7 @@ function EventDetail({ eventId }: { eventId: string | undefined }) {
     void getEditorQuiz(selectedQuizId).then((quiz) => {
       if (!current) return;
       if (quiz === null) { setQuizError('Tento kvíz už není dostupný. Vyberte jiný.'); return; }
-      setSelectedQuiz(quiz);
-      setPreflight(runQuizPreflight(quiz));
+      setSelectedQuiz(checkQuiz(quiz));
     }).catch(() => { if (current) setQuizError('Kvíz se nepodařilo načíst. Zkontrolujte připojení a zkuste to znovu.'); })
       .finally(() => { if (current) setQuizLoading(false); });
     return () => { current = false; };
@@ -194,9 +196,8 @@ function EventDetail({ eventId }: { eventId: string | undefined }) {
     try {
       const latest = await getEditorQuiz(selectedQuiz.id);
       if (version !== loadVersion.current) return;
-      if (!latest) { setSelectedQuiz(null); setPreflight(null); setQuizError('Kvíz už není dostupný. Vyberte jiný.'); return; }
-      const checked = runQuizPreflight(latest);
-      setSelectedQuiz(latest); setPreflight(checked);
+      if (!latest) { setSelectedQuiz(null); setQuizError('Kvíz už není dostupný. Vyberte jiný.'); return; }
+      setSelectedQuiz(checkQuiz(latest));
       await lockEventQuiz(event.id, event.revision, latest.id, latest.revision, false);
       if (version !== loadVersion.current) return;
       await load();
@@ -214,6 +215,7 @@ function EventDetail({ eventId }: { eventId: string | undefined }) {
 
   const admin = can('event.manage') && eventOperational(event);
   const hidden = ['trash', 'deleting'].includes(eventDisposition(event));
+  const showReferee = admin && !hidden && !['archived', 'cancelled', 'completed'].includes(event.lifecycleStatus);
   const locked = event.quizAssignment;
   const registration = registrationPresentation(event, now), capacity = eventCapacity(event);
   const sourceRevision = locked && libraryComparison?.eventId === event.id && libraryComparison.quizId === locked.quizId
@@ -250,71 +252,23 @@ function EventDetail({ eventId }: { eventId: string | undefined }) {
           : locked && eventOperational(event) && can('event.live') && ['ready', 'live', 'finalizing'].includes(event.lifecycleStatus)
             ? <EventLiveButton eventId={event.id} revision={event.revision} />
             : <a className="primary-button" href="#event-quiz">Dokončit přípravu</a>)}
-        {admin && !hidden && !['archived', 'cancelled', 'completed'].includes(event.lifecycleStatus) && <a className="secondary-link" href="#event-referee">Přístup pro rozhodčího</a>}
+        {showReferee && <a className="secondary-link" href="#event-referee">Přístup pro rozhodčího</a>}
       </section>
 
-      {!hidden && (event.lifecycleStatus !== 'completed' || event.registrationPublished) && <section className="event-section"><h2>Veřejná viditelnost</h2><p>Zveřejnění umožní přihlašování týmů do začátku akce podle volné kapacity. Připravenost kvízu se nastavuje samostatně.</p><EventPublicationButton event={event} disabled={pending} onChanged={updated => { setEvent(updated); setNow(Date.now()); setNotice(updated.registrationPublished ? updated.registrationStatus === 'full' ? "Akce je zveřejněná. Kapacita je naplněná; další tým se může přihlásit až po jejím uvolnění." : "Akce je zveřejněná a registrace jsou otevřené do začátku akce." : "Akce byla skryta z veřejného webu."); }} /></section>}
-
-      {!hidden && can('event.export') && <section className="event-section" aria-labelledby="event-materials-title">
-        <div className="event-section-heading"><div><p className="eyebrow">Dokumenty na večer</p><h2 id="event-materials-title">Tisk a materiály</h2></div>{locked && <span>Kvíz připraven</span>}</div>
-        <GuideLink chapter="materialy" topic="Tisk a materiály" />
-        <p className="event-muted">Odpovědní archy pro týmy, bodovací tabulka a klíč správných odpovědí pro oprávněnou obsluhu.</p>
-        <Link className="secondary-link" to={`/admin/events/${event.id}/print`}>Otevřít tisk a materiály</Link>
-      </section>}
-
-      {locked && currentUser && can('event.read') && can('event.export') && eventOperational(event) && localEventMediaAvailable() &&
-        <LocalEventMediaPanel key={`${event.id}:${locked.snapshotId}:${event.startsAt.getTime()}:${currentUser.uid}:${membership?.version}`}
-          eventId={event.id} snapshotId={locked.snapshotId} quizRevision={locked.quizRevision} actorId={currentUser.uid} />}
-
-      {locked && currentUser && eventOperational(event) && <OfflinePreparationLink key={`${event.id}:${locked.snapshotId}:${currentUser.uid}:${membership?.version}`}
-        eventId={event.id} snapshotId={locked.snapshotId} actorId={currentUser.uid} can={can} />}
-
       {!hidden && can('event.read') && event.lifecycleStatus === 'completed' && <section className="event-section">
-        <div className="event-section-heading"><div><p className="eyebrow">Dokončená akce</p><h2>Konečné výsledky</h2></div></div>
-        <p className="event-muted">Potvrzené konečné pořadí této akce, pouze pro čtení.</p>
+        <h2>Konečné výsledky</h2>
+        <p className="event-muted">Potvrzené pořadí je pouze pro čtení.</p>
         <PublicEventResultsPublication event={event} onChanged={revision => setEvent(current => current ? { ...current, revision } : current)} />
         <Link className="secondary-link" to={`/admin/events/${event.id}/results`}>Otevřít konečné výsledky</Link>
       </section>}
 
-      {!hidden && can('event.contacts') && <section className="event-section">
-        <div className="event-section-heading"><div><p className="eyebrow">Registrace</p><h2>Týmy a kapacita</h2></div><span>{event.acceptedTeams} / {event.teamCapacity} týmů</span></div>
-        <p className="event-muted">Registrační okno, přihlášené týmy a jejich privátní kontakty.</p>
-        <div className="team-tool-actions">{admin && <button className="primary-button" type="button" onClick={() => setAddingTeam(true)}>+ Přidat tým</button>}<Link className="secondary-link" to={`/admin/events/${event.id}/registrations`}>Spravovat týmy a registrace</Link></div>
-        {addedTeam && <p className="event-notice" role="status">Přidán tým: <Link to={`/admin/events/${event.id}/registrations?team=${addedTeam.id}`}>{addedTeam.name}</Link></p>}
-      </section>}
-
-      <section className="event-section">
-        <div className="event-section-heading"><div><p className="eyebrow">Interní zápis</p><h2>Bodování</h2></div></div>
-        <p className="event-muted">Rozhodčí zapisuje součet bodů týmu za každé kolo. V moderování pak načtete průběžné výsledky a zobrazíte je na projektoru.</p>
-        {!hidden && <Link className="secondary-link" to={`/admin/events/${event.id}/scoring`}>Otevřít bodování</Link>}
-        {!hidden && can('event.manage') && can('event.score') && <ResetEventScoresAction event={event} onSaved={async () => { await load(); setNotice('Všechny body akce a jejich historie byly smazány.'); }} />}
-      </section>
-      {admin && !hidden && !['archived', 'cancelled', 'completed'].includes(event.lifecycleStatus) && <div id="event-referee">
-        {(!locked || !['ready', 'live', 'finalizing'].includes(event.lifecycleStatus)) && <p className="event-muted">Před použitím odkazu rozhodčího nejprve <a href="#event-quiz">připravte kvíz ke hraní</a>.</p>}
-        <RefereeAccessPanel key={event.id} eventId={event.id} canIssue={can('event.score')} startsAt={event.startsAt} timeZone={event.timeZone} />
-        {can('event.export') && can('event.answers.read') && can('event.answers.export') && <p className="event-muted"><Link to={`/admin/events/${event.id}/print`}>Připravit správné odpovědi pro rozhodčího</Link> — v tiskovém centru zvolte organizační arch nebo klíč odpovědí.</p>}
-      </div>}
-      {admin && can('event.contacts') && EventTeamMessagePanel && <Suspense fallback={null}><EventTeamMessagePanel key={event.id + ':' + currentUser?.uid} eventId={event.id} actorId={currentUser!.uid} canCreate={['draft', 'scheduled', 'ready', 'live'].includes(event.lifecycleStatus)} /></Suspense>}
-      {!hidden && <RegistrationSharePanel event={event} now={now} />}
-      {admin && addingTeam && <ManualTeamDialog event={event} onClose={() => setAddingTeam(false)} onSaved={async (id, name) => {
-        if (!active.current) return;
-        setAddedTeam({ id, name });
-        const updated = await getEvent(event.id);
-        if (active.current) setEvent(updated);
-      }} />}
-
-      <section className="event-section" id="event-edit">
-        {admin ? <EventForm values={values} live={quizState.hasActiveSession} pending={pending || conflict} submitLabel="Uložit změny" onChange={setValues} onSubmit={() => void runAction(() => updateEvent(event.id, event.revision, values, event.startsAt), 'Změny akce byly uloženy.')} /> : (
-          <dl className="event-readonly-grid"><div><dt>Místo</dt><dd>{event.venue.name}</dd></div><div><dt>Veřejná lokalita</dt><dd>{event.venue.publicLocation}</dd></div><div><dt>Cena akce</dt><dd>{eventPriceLabel(event.pricing)}</dd></div><div><dt>Kapacita týmů</dt><dd>{event.teamCapacity}</dd></div><div><dt>Velikost týmu</dt><dd>{event.teamSizeMin}–{event.teamSizeMax}</dd></div></dl>
-        )}
-      </section>
-
       {changingQuiz && selectedQuizId && <EventQuizChangeDialog eventId={event.id} quizId={selectedQuizId} onClose={() => setChangingQuiz(false)} onSaved={async () => { await load(); setNotice('Kvíz pro akci byl aktualizován.'); }} />}
       <section className="event-section" id="event-quiz" data-testid="event-quiz-assignment">
-        <div className="event-section-heading"><div><p className="eyebrow">Kvíz</p><h2>{locked ? 'Kvíz připraven' : 'Vybrat kvíz'}</h2></div>{locked && <span>Připravená verze {locked.quizRevision}</span>}</div>
-        <GuideLink chapter="verze" topic="Kvíz pro akci" />
-        {locked && <div className="event-locked-quiz"><strong>{locked.quizTitle}</strong><span>{locked.roundCount} kol · {locked.questionCount} otázek</span><small>Hraje se připravená verze {locked.quizRevision}. Další úpravy v knihovně ji nezmění.</small>
-          {sourceRevision !== undefined ? <p role="status">{sourceRevision > locked.quizRevision ? `V knihovně je novější verze ${sourceRevision}. Tato akce stále používá připravenou verzi ${locked.quizRevision}.` : 'Připravená verze odpovídá naposledy ověřené verzi v knihovně.'}</p> : <p>Novější změny v knihovně zatím nejsou ověřené.</p>}
+        <div className="event-section-heading"><h2>{locked ? 'Kvíz připraven' : 'Vybrat kvíz'}</h2><GuideLink chapter="verze" topic="Kvíz pro akci" /></div>
+        {locked && <div className="event-locked-quiz"><strong>{locked.quizTitle}</strong>
+          <span>Připravená verze {locked.quizRevision} · {locked.roundCount} kol · {locked.questionCount} otázek</span>
+          <small>Úpravy v knihovně tuto verzi nezmění.</small>
+          {sourceRevision !== undefined ? <p role="status">{sourceRevision > locked.quizRevision ? `V knihovně je novější verze ${sourceRevision}. Tato akce stále používá připravenou verzi ${locked.quizRevision}.` : 'Při poslední kontrole se obě verze shodovaly.'}</p> : <p>Novější změny v knihovně zatím nejsou ověřené.</p>}
           {canChooseQuiz && <button className="secondary-button" type="button" disabled={checkingLibrary} onClick={() => {
             const version = loadVersion.current;
             setCheckingLibrary(true); setLibraryComparisonError(false);
@@ -334,10 +288,10 @@ function EventDetail({ eventId }: { eventId: string | undefined }) {
             <label className="editor-field"><span>{locked ? 'Aktualizovat kvíz pro akci' : 'Kvíz'}</span><select disabled={pending || quizzesLoading || quizzesError} value={selectedQuizId} onChange={(change) => setSelectedQuizId(change.target.value)}><option value="">Vyberte kvíz</option>{quizzes.map((quiz) => <option value={quiz.id} key={quiz.id}>{quiz.title}</option>)}</select></label>
             {quizLoading && <p role="status">Načítám vybraný kvíz…</p>}
             {quizError && <p role="alert">{quizError} <button type="button" className="secondary-button" onClick={() => setQuizRefresh(value => value + 1)}>Zkusit znovu</button></p>}
-            {selectedQuiz?.id === selectedQuizId && selectedQuiz && preflight && <div className={`event-readiness status-${preflight.status.toLowerCase()}`} data-preflight-status={preflight.status}>
+            {selectedQuiz?.id === selectedQuizId && preflight && <div className={`event-readiness status-${preflight.status.toLowerCase()}`} data-preflight-status={preflight.status}>
               <strong>{selectedQuiz.title}</strong><span>{preflight.roundCount} kol · {preflight.questionCount} otázek</span>
               <details><summary>Dobrovolná kontrola kvízu{preflight.issues.length > 0 ? ` · ${preflight.issues.length} položek` : ''}</summary>
-                <p>Kontrola obsahu není podmínkou přípravy kvízu pro akci.</p>
+                <p>Kvíz můžete připravit i bez této kontroly.</p>
                 {preflight.issues.length > 0 ? <ul className="event-readiness-issues">{preflight.issues.map((issue, index) => <li key={`${issue.code}-${index}`}><strong>{issue.severity === 'BLOCKER' ? 'K prověření' : 'Doporučení'}{issue.reference.questionNumber !== undefined ? ` · ${issue.reference.roundPosition ?? '—'}. kolo, otázka ${issue.reference.questionNumber}` : ''}</strong><p>{issue.message}</p>{issue.fixTarget && <Link className="secondary-link" to={preflightFixUrl(selectedQuiz.id, issue.fixTarget)}>Opravit</Link>}</li>)}</ul> : <p>Kontrola nenašla žádné nedostatky.</p>}
               </details>
             </div>}
@@ -346,6 +300,53 @@ function EventDetail({ eventId }: { eventId: string | undefined }) {
         ) : <p className="event-muted">{!canChooseQuiz ? 'Výběr zdrojového kvízu vyžaduje správu akce a přístup ke kvízu včetně odpovědí a exportu.' : quizProblem}</p>}
       </section>
 
+      {!hidden && (event.lifecycleStatus !== 'completed' || event.registrationPublished) && <section className="event-section"><h2>Veřejná viditelnost</h2><p>Po zveřejnění se týmy mohou hlásit do naplnění kapacity nebo začátku akce. Kvíz připravíte zvlášť.</p><EventPublicationButton event={event} disabled={pending} onChanged={updated => { setEvent(updated); setNow(Date.now()); setNotice(updated.registrationPublished ? updated.registrationStatus === 'full' ? "Akce je zveřejněná. Další tým se může přihlásit po uvolnění místa." : "Akce je zveřejněná a registrace jsou otevřené do začátku akce." : "Akce byla skryta z veřejného webu."); }} /></section>}
+
+      {!hidden && <RegistrationSharePanel event={event} now={now} />}
+      {!hidden && can('event.export') && <section className="event-section" aria-labelledby="event-materials-title">
+        <div className="event-section-heading"><h2 id="event-materials-title">Tisk a materiály</h2><GuideLink chapter="materialy" topic="Tisk a materiály" /></div>
+        <p className="event-muted">Archy pro týmy, bodovací tabulka a klíč odpovědí pro oprávněnou obsluhu.</p>
+        <Link className="secondary-link" to={`/admin/events/${event.id}/print`}>Otevřít tisk a materiály</Link>
+      </section>}
+
+      {locked && currentUser && can('event.read') && can('event.export') && eventOperational(event) && localEventMediaAvailable() &&
+        <LocalEventMediaPanel key={`${event.id}:${locked.snapshotId}:${event.startsAt.getTime()}:${currentUser.uid}:${membership?.version}`}
+          eventId={event.id} snapshotId={locked.snapshotId} quizRevision={locked.quizRevision} actorId={currentUser.uid} />}
+
+      {locked && currentUser && eventOperational(event) && <OfflinePreparationLink key={`${event.id}:${locked.snapshotId}:${currentUser.uid}:${membership?.version}`}
+        eventId={event.id} snapshotId={locked.snapshotId} actorId={currentUser.uid} can={can} />}
+
+      {!hidden && can('event.contacts') && <section className="event-section">
+        <div className="event-section-heading"><h2>Týmy a kapacita</h2><span>{event.acceptedTeams} / {event.teamCapacity} týmů</span></div>
+        <p className="event-muted">Termíny registrací, přihlášené týmy a soukromé kontakty.</p>
+        <div className="team-tool-actions">{admin && <button className="primary-button" type="button" onClick={() => setAddingTeam(true)}>+ Přidat tým</button>}<Link className="secondary-link" to={`/admin/events/${event.id}/registrations`}>Spravovat týmy a registrace</Link></div>
+        {addedTeam && <p className="event-notice" role="status">Přidán tým: <Link to={`/admin/events/${event.id}/registrations?team=${addedTeam.id}`}>{addedTeam.name}</Link></p>}
+      </section>}
+
+      <section className="event-section">
+        <h2>Bodování</h2>
+        <p className="event-muted">Za každé kolo zadejte součet bodů týmu. Průběžné výsledky zobrazíte v moderování.</p>
+        {!hidden && <Link className="secondary-link" to={`/admin/events/${event.id}/scoring`}>Otevřít bodování</Link>}
+        {!hidden && can('event.manage') && can('event.score') && <ResetEventScoresAction event={event} onSaved={async () => { await load(); setNotice('Všechny body akce a jejich historie byly smazány.'); }} />}
+      </section>
+      {showReferee && <div id="event-referee">
+        {(!locked || !['ready', 'live', 'finalizing'].includes(event.lifecycleStatus)) && <p className="event-muted">Před použitím odkazu rozhodčího nejprve <a href="#event-quiz">připravte kvíz ke hraní</a>.</p>}
+        <RefereeAccessPanel key={event.id} eventId={event.id} canIssue={can('event.score')} startsAt={event.startsAt} timeZone={event.timeZone} />
+        {can('event.export') && can('event.answers.read') && can('event.answers.export') && <p className="event-muted"><Link to={`/admin/events/${event.id}/print`}>Připravit správné odpovědi pro rozhodčího</Link> · organizační arch nebo klíč odpovědí.</p>}
+      </div>}
+      {admin && can('event.contacts') && EventTeamMessagePanel && <Suspense fallback={null}><EventTeamMessagePanel key={event.id + ':' + currentUser?.uid} eventId={event.id} actorId={currentUser!.uid} canCreate={['draft', 'scheduled', 'ready', 'live'].includes(event.lifecycleStatus)} /></Suspense>}
+      {admin && addingTeam && <ManualTeamDialog event={event} onClose={() => setAddingTeam(false)} onSaved={async (id, name) => {
+        if (!active.current) return;
+        setAddedTeam({ id, name });
+        const updated = await getEvent(event.id);
+        if (active.current) setEvent(updated);
+      }} />}
+
+      <section className="event-section" id="event-edit">
+        {admin ? <EventForm values={values} live={quizState.hasActiveSession} pending={pending || conflict} submitLabel="Uložit změny" onChange={setValues} onSubmit={() => void runAction(() => updateEvent(event.id, event.revision, values, event.startsAt), 'Změny akce byly uloženy.')} /> : (
+          <dl className="event-readonly-grid"><div><dt>Místo</dt><dd>{event.venue.name}</dd></div><div><dt>Veřejná lokalita</dt><dd>{event.venue.publicLocation}</dd></div><div><dt>Cena akce</dt><dd>{eventPriceLabel(event.pricing)}</dd></div><div><dt>Kapacita týmů</dt><dd>{event.teamCapacity}</dd></div><div><dt>Velikost týmu</dt><dd>{event.teamSizeMin}–{event.teamSizeMax}</dd></div></dl>
+        )}
+      </section>
     </article>
   );
 }

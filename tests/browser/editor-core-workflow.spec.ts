@@ -24,6 +24,7 @@ async function login(page: Page): Promise<void> {
 async function waitForCallable(page: Page, callableName: string, action: () => Promise<void>): Promise<void> {
   const response = page.waitForResponse((candidate) => (
     candidate.request().method() === 'POST' && candidate.url().endsWith(`/europe-west1/${callableName}`)
+      && !(candidate.request().postDataJSON() as { data: { warmup?: boolean } }).data.warmup
   ));
   await Promise.all([response, action()]);
 }
@@ -272,8 +273,8 @@ test('independent answer clip validates, survives reload, changes and can be rem
   const saved: { videoId: string; startSeconds?: number; endSeconds?: number }[] = [];
   page.on('request', request => {
     if (request.method() === 'POST' && request.url().endsWith('/updateQuizSlide')) {
-      const data = request.postDataJSON() as { data: { slide: { answerYoutubeClip?: typeof saved[number] } } };
-      if (data.data.slide.answerYoutubeClip) saved.push(data.data.slide.answerYoutubeClip);
+      const { slide } = (request.postDataJSON() as { data: { slide?: { answerYoutubeClip?: typeof saved[number] } } }).data;
+      if (slide?.answerYoutubeClip) saved.push(slide.answerYoutubeClip);
     }
   });
   const openClip = async () => {

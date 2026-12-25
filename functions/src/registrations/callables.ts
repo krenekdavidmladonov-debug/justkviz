@@ -1,8 +1,8 @@
 import { assertCapability, assertEventOperational, isCompletedEventHide } from '../events/guards.js';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 
-import { getApps, initializeApp } from 'firebase-admin/app';
-import { getFirestore, Timestamp, type DocumentSnapshot } from 'firebase-admin/firestore';
+import '../admin.js';
+import { getFirestore, Timestamp, type DocumentReference, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https';
 import { accessActor, securedOnCall, runAccessTransaction } from '../access/authorization.js';
 
@@ -17,7 +17,6 @@ import { consumeRegistrationBudget, reportRegistrationThrottle } from './abuse.j
 import type { RegistrationCapacity, RegistrationInput } from './types.js';
 import { manualTeamInput, registrationInput, registrationWindow, requestId, requestToken } from './validation.js';
 
-if (getApps().length === 0) initializeApp();
 const db = getFirestore();
 const callableOptions = { region: 'europe-west1', cors: true } as const;
 
@@ -118,6 +117,22 @@ function publicProjection(event: EventState, status: 'scheduled' | 'open' | 'ful
     revision: event.revision,
     updatedAt: now,
   });
+}
+
+function writeCapacity(
+  transaction: Transaction, eventRef: DocumentReference, event: EventState,
+  capacity: RegistrationCapacity, now: Timestamp, updatedBy?: string,
+) {
+  const next = { ...event, capacity };
+  const registrationStatus = statusAt(next, now);
+  transaction.update(eventRef, {
+    acceptedPeople: capacity.acceptedPeople,
+    ...(capacity.acceptedTeams === event.capacity.acceptedTeams ? {} : { acceptedTeams: capacity.acceptedTeams }),
+    registrationStatus,
+    updatedAt: now,
+    ...(updatedBy === undefined ? {} : { updatedBy }),
+  });
+  transaction.set(db.collection('publicEvents').doc(eventRef.id), publicProjection(next, registrationStatus, now));
 }
 
 function assertWindowOpen(event: EventState, now: Timestamp, allowFull = false): void {
@@ -240,7 +255,6 @@ export const createEventRegistration = onCall({ ...callableOptions, secrets: reg
   const envelope = vault?.seal(rawToken, intentRef.path);
   const fingerprint = tokenHash(JSON.stringify(input));
   const nameRef = eventRef.collection('registrationNames').doc(nameKey(input.normalizedTeamName));
-  const publicRef = db.collection('publicEvents').doc(eventId);
   return db.runTransaction(async (transaction) => {
     const event = eventState(await transaction.get(eventRef));
     const previous = operationRef === undefined ? undefined : await transaction.get(operationRef);
@@ -274,8 +288,6 @@ export const createEventRegistration = onCall({ ...callableOptions, secrets: reg
     }
     await consumeRegistrationBudget(transaction, eventRef, input.contactEmail);
     const capacity = capacityAfter(event.capacity, 1, input.memberCount);
-    const next = { ...event, capacity };
-    const registrationStatus = statusAt(next, now);
     const registrationData = {
       schemaVersion: 1,
       eventId,
@@ -297,13 +309,7 @@ export const createEventRegistration = onCall({ ...callableOptions, secrets: reg
     if (emailCreated && envelope) transaction.create(eventRef.collection('emailSecrets').doc(intentId), { envelope, createdAt: now });
     if (operationRef) transaction.create(operationRef, { kind: 'create', fingerprint, registrationId: registrationRef.id, intentId, createdAt: now });
     transaction.create(nameRef, { registrationId: registrationRef.id, createdAt: now });
-    transaction.update(eventRef, {
-      acceptedTeams: capacity.acceptedTeams,
-      acceptedPeople: capacity.acceptedPeople,
-      registrationStatus,
-      updatedAt: now,
-    });
-    transaction.set(publicRef, publicProjection(next, registrationStatus, now));
+    writeCapacity(transaction, eventRef, event, capacity, now);
     return safeResponse(registrationRef.id, registrationData, rawToken);
   }).catch(reportRegistrationThrottle);
 });
@@ -331,7 +337,6 @@ export const updateEventRegistration = onCall({ ...callableOptions, secrets: reg
   const input = registrationInput(request.data);
   const eventRef = db.collection('events').doc(eventId);
   const registrationRef = eventRef.collection('registrations').doc(registrationId);
-  const publicRef = db.collection('publicEvents').doc(eventId);
   const operationId = record(request.data).requestId === undefined ? undefined : requestId(request.data, 'requestId');
   if (operationId !== undefined && operationId.length > 100) throw new HttpsError('invalid-argument', 'requestId is too long.');
   const operationRef = operationId === undefined ? undefined : eventRef.collection('registrationOperations').doc('update_' + tokenHash(`${registrationId}:${operationId}`));
@@ -366,8 +371,6 @@ export const updateEventRegistration = onCall({ ...callableOptions, secrets: reg
     const peopleDelta = input.memberCount - oldMemberCount;
     if (!hasCapacity(event.capacity, 0, peopleDelta)) throw new HttpsError('failed-precondition', 'Event counters are malformed.');
     const capacity = capacityAfter(event.capacity, 0, peopleDelta);
-    const next = { ...event, capacity };
-    const registrationStatus = statusAt(next, now);
     const revision = current.revision === undefined ? 0 : current.revision;
     if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0 || revision === Number.MAX_SAFE_INTEGER) {
       throw new HttpsError('failed-precondition', 'Registration revision is malformed.');
@@ -395,12 +398,7 @@ export const updateEventRegistration = onCall({ ...callableOptions, secrets: reg
       transaction.delete(oldNameRef);
       transaction.create(newNameRef, { registrationId, createdAt: now });
     }
-    transaction.update(eventRef, {
-      acceptedPeople: capacity.acceptedPeople,
-      registrationStatus,
-      updatedAt: now,
-    });
-    transaction.set(publicRef, publicProjection(next, registrationStatus, now));
+    writeCapacity(transaction, eventRef, event, capacity, now);
     return safeResponse(registrationId, { ...current, ...input, status: 'accepted' });
   });
 });
@@ -414,7 +412,6 @@ async function cancelRegistration(
 ) {
   const eventRef = db.collection('events').doc(eventId);
   const registrationRef = eventRef.collection('registrations').doc(registrationId);
-  const publicRef = db.collection('publicEvents').doc(eventId);
   const intentId = randomUUID();
   return runAccessTransaction(db, async (transaction) => {
     const event = eventState(await transaction.get(eventRef));
@@ -432,18 +429,10 @@ async function cancelRegistration(
     if (requireOpen) assertWindowOpen(event, now, true);
     const capacity = capacityAfter(event.capacity, -1, -memberCount);
     if (!hasCapacity(capacity, 0, 0)) throw new HttpsError('failed-precondition', 'Event counters are malformed.');
-    const next = { ...event, capacity };
-    const registrationStatus = statusAt(next, now);
     transaction.update(registrationRef, { status: 'cancelled', cancelledAt: now, cancelledBy: actor, updatedAt: now });
     if (token !== undefined) enqueueRegistrationEmail(transaction, eventRef, registrationRef, intentId, 'registration-cancelled', event.data, current, now);
     transaction.delete(nameRef);
-    transaction.update(eventRef, {
-      acceptedTeams: capacity.acceptedTeams,
-      acceptedPeople: capacity.acceptedPeople,
-      registrationStatus,
-      updatedAt: now,
-    });
-    transaction.set(publicRef, publicProjection(next, registrationStatus, now));
+    writeCapacity(transaction, eventRef, event, capacity, now);
     return safeResponse(registrationId, { ...current, status: 'cancelled' });
   });
 }
@@ -503,16 +492,12 @@ export const adminAddEventTeam = securedOnCall('adminAddEventTeam', callableOpti
     if (!hasCapacity(event.capacity, 1, input.memberCount)) throw new HttpsError('resource-exhausted', 'Registration capacity is full.');
     const now = Timestamp.now();
     const capacity = capacityAfter(event.capacity, 1, input.memberCount);
-    const next = { ...event, capacity };
-    const registrationStatus = statusAt(next, now);
     const data = { schemaVersion: 1, eventId, ...input, status: 'accepted', source: 'manual',
       managementTokenHash: null, createdBy: uid, updatedBy: uid, requestFingerprint: fingerprint,
       revision: 1, createdAt: now, updatedAt: now, cancelledAt: null, cancelledBy: null };
     transaction.create(registrationRef, data);
     transaction.create(nameRef, { registrationId: registrationRef.id, createdAt: now });
-    transaction.update(eventRef, { acceptedTeams: capacity.acceptedTeams, acceptedPeople: capacity.acceptedPeople,
-      registrationStatus, updatedAt: now, updatedBy: uid });
-    transaction.set(db.collection('publicEvents').doc(eventId), publicProjection(next, registrationStatus, now));
+    writeCapacity(transaction, eventRef, event, capacity, now, uid);
     return safeResponse(registrationRef.id, data);
   });
 });
@@ -544,15 +529,12 @@ export const adminUpdateEventTeam = securedOnCall('adminUpdateEventTeam', callab
     if (!hasCapacity(event.capacity, 0, delta)) throw new HttpsError('failed-precondition', 'Event counters are malformed.');
     const capacity = capacityAfter(event.capacity, 0, delta);
     const now = Timestamp.now();
-    const next = { ...event, capacity };
-    const registrationStatus = statusAt(next, now);
     transaction.update(registrationRef, { ...input, revision: (expectedRevision as number) + 1, updatedAt: now, updatedBy: uid });
     if (oldName !== input.normalizedTeamName) {
       transaction.delete(eventRef.collection('registrationNames').doc(nameKey(oldName)));
       transaction.create(newNameRef, { registrationId, createdAt: now });
     }
-    transaction.update(eventRef, { acceptedPeople: capacity.acceptedPeople, registrationStatus, updatedAt: now, updatedBy: uid });
-    transaction.set(db.collection('publicEvents').doc(eventId), publicProjection(next, registrationStatus, now));
+    writeCapacity(transaction, eventRef, event, capacity, now, uid);
     return safeResponse(registrationId, { ...current, ...input });
   });
 });

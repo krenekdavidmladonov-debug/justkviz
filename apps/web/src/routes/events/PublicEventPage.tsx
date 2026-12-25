@@ -1,3 +1,4 @@
+import { useEventClock } from '../../features/events/useEventClock';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLoaderData, useLocation, useParams } from 'react-router-dom';
 
@@ -31,17 +32,17 @@ function PublicEventRegistration({ eventId, initial }: { readonly eventId: strin
   const [event, setEvent] = useState<PublicEventRecord | null>(null);
   const [values, setValues] = useState(EMPTY);
   const [created, setCreated] = useState<RegistrationMutationResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [pending, setPending] = useState(false);
-  const [now, setNow] = useState(Date.now);
+  const [now] = useEventClock();
   const inFlight = useRef(false);
   const loadVersion = useRef(0);
-  const requestKey = useRef<string | undefined>(undefined);
+  const [retry, setRetry] = useState<{ key: string; values: RegistrationFormValues } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async (prefetched?: InitialEvent) => {
     if (!eventId) return;
     const version = ++loadVersion.current;
-    setLoading(true); setEvent(null); setCompleted(null); setCreated(null); setError(null);
+    setLoadState('loading'); setEvent(null); setCompleted(null);
     try {
       if (prefetched?.failed) throw new Error('Akci se nepodařilo načíst.');
       const nextEvent = prefetched ? prefetched.event : await getPublicEvent(eventId);
@@ -53,12 +54,11 @@ function PublicEventRegistration({ eventId, initial }: { readonly eventId: strin
         setCompleted(results);
       }
       setEvent(nextEvent);
-      if (nextEvent) setValues((current) => ({ ...current, memberCount: nextEvent.teamSizeMin }));
-    } catch { if (version === loadVersion.current) setError('Akci se nepodařilo načíst.'); }
-    finally { if (version === loadVersion.current) setLoading(false); }
+      if (nextEvent) setValues(current => current === EMPTY ? { ...EMPTY, memberCount: nextEvent.teamSizeMin } : current);
+      setLoadState('ready');
+    } catch { if (version === loadVersion.current) setLoadState('failed'); }
   }, [eventId]);
   useEffect(() => { void load(initial); return () => { loadVersion.current++; }; }, [load, initial]);
-  useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 15000); return () => window.clearInterval(timer); }, []);
 
   useEffect(() => {
     if (!event) return;
@@ -71,35 +71,46 @@ function PublicEventRegistration({ eventId, initial }: { readonly eventId: strin
   }, [event]);
 
   useEffect(() => {
-    if (!loading && hash === '#prihlaseni') document.getElementById('prihlaseni')?.scrollIntoView({ block: 'start' });
-  }, [hash, loading]);
+    if (loadState === 'ready' && hash === '#prihlaseni') document.getElementById('prihlaseni')?.scrollIntoView({ block: 'start' });
+  }, [hash, loadState]);
 
-  if (loading) return <section className="public-event-detail"><div className="event-public-state" role="status">Načítám akci…</div></section>;
+  if (loadState === 'loading') return <section className="public-event-detail"><div className="event-public-state" role="status">Načítám akci…</div></section>;
   if (completed) return <CompletedPublicEvent result={completed} />;
-  if (!event) return <section className="public-event-detail"><div className="event-public-state"><h1>Akce není dostupná</h1>{error && <><p role="alert">{error}</p><button className="secondary-button" type="button" onClick={() => void load()}>Načíst znovu</button></>}<Link className="back-link" to="/">← Zpět na akce</Link></div></section>;
+  if (!event) return <section className="public-event-detail"><div className="event-public-state"><h1>Akce není dostupná</h1>{loadState === 'failed' && <><p role="alert">Akci se nepodařilo načíst.</p><button className="secondary-button" type="button" onClick={() => void load()}>Načíst znovu</button></>}<Link className="back-link" to="/">← Zpět na akce</Link></div></section>;
   const registration = registrationPresentation(event, now);
-  const open = registration.canRegister;
+  // A receipt can still be recovered after closing time. Only replay the original request.
+  const showForm = registration.canRegister || retry !== null || pending;
   const managementPath = created?.managementToken
     ? `/events/${event.id}/registration/manage#registration=${encodeURIComponent(created.registrationId)}&token=${encodeURIComponent(created.managementToken)}`
     : '';
   const submit = async (submittedValues: RegistrationFormValues) => {
-    if (inFlight.current || !registrationPresentation(event).canRegister) return;
+    if (inFlight.current || (!retry && !registrationPresentation(event).canRegister)) return;
     inFlight.current = true;
     const version = loadVersion.current;
     setPending(true); setError(null);
+    let attempt = retry;
     let describeError: (reason: unknown) => string = () => 'Přihlášení se nepodařilo. Zkuste to znovu.';
     try {
       const api = await import('../../features/events/registrationApi');
       describeError = api.registrationActionError;
-      requestKey.current ??= api.newRegistrationRetryKey();
-      const result = await api.createEventRegistration(event.id, submittedValues, requestKey.current);
-      if (version !== loadVersion.current) return;
+      attempt ??= { key: api.newRegistrationRetryKey(), values: submittedValues };
+      const result = await api.createEventRegistration(event.id, attempt.values, attempt.key);
+      // The keyed event owns the receipt even when its loader refreshes mid-submit.
+      setRetry(null);
       setCreated(result);
+      if (version !== loadVersion.current) return;
       const refreshed = await getPublicEvent(event.id).catch(() => null);
       if (version === loadVersion.current && refreshed) setEvent(refreshed);
-    }
-    catch (reason) { if (version === loadVersion.current) setError(describeError(reason)); }
-    finally { inFlight.current = false; setPending(false); }
+    } catch (reason) {
+      const code = reason && typeof reason === 'object' && 'code' in reason ? reason.code : undefined;
+      // The server can recover a lost confirmation only with the same key and payload.
+      const uncertain = attempt && (typeof code !== 'string' || ['functions/unavailable', 'functions/deadline-exceeded',
+        'functions/internal', 'functions/unknown', 'functions/cancelled'].includes(code));
+      setRetry(uncertain ? attempt : null);
+      setError(uncertain
+        ? describeError(reason) + ' Ověřte přihlášení se stejnými údaji.'
+        : describeError(reason));
+    } finally { inFlight.current = false; setPending(false); }
   };
   return <article className="public-event-detail">
     <Link className="back-link" to="/">← Zpět na akce</Link>
@@ -107,7 +118,19 @@ function PublicEventRegistration({ eventId, initial }: { readonly eventId: strin
     <div className="public-event-detail-grid">
       <section className="public-event-panel registration-summary" aria-label={event.pricing?.hidden ? 'Kapacita akce' : 'Cena a kapacita akce'}><EventPrice event={event} /><EventCapacity event={event} /></section>
     {created ? <section id="prihlaseni" className="public-event-panel registration-success" role="status"><span className="public-registration-badge status-open">{created.status === 'cancelled' ? 'Registrace zrušena' : 'Tým je přihlášený'}</span><h2>{created.status === 'cancelled' ? 'Registrace je zrušená' : 'Děkujeme, tým byl přihlášen.'}</h2><p><strong>{created.teamName}</strong> · {created.memberCount} lidí · {event.title}</p><p>{created.status === 'cancelled' ? 'Tým již není aktivně přihlášen. Odkaz zobrazí stav registrace.' : 'Tento odkaz si uschovejte. Umožňuje registraci upravit nebo zrušit.'}</p><Link className="public-event-cta" to={managementPath}>Spravovat registraci <span aria-hidden="true">↗</span></Link></section>
-      : <section id="prihlaseni" className={`public-event-panel public-registration-panel registration-${registration.status}`} aria-labelledby="registration-title"><span className={`public-registration-badge status-${registration.status}`}>{registration.label}</span><h2 id="registration-title">{open ? 'Přihlásit tým' : event.cancelled || event.lifecycleStatus === 'cancelled' ? 'Akce byla zrušena' : 'Přihlášení týmu'}</h2><p>{registrationExplanation(event, now)}</p>{open && <><p className="public-registration-note">Bez vytváření účtu. Stačí údaje o týmu a kontaktní e-mail.</p>{error && <p className="round-editor-error" role="alert">{error}</p>}<RegistrationForm values={values} minimum={event.teamSizeMin} maximum={Math.min(4, event.teamSizeMax)} pending={pending} submitLabel="Přihlásit tým" onChange={setValues} onSubmit={(submittedValues) => void submit(submittedValues)} /><p className="public-registration-privacy">Kontaktní e-mail ani údaje o registraci se veřejně nezobrazují. Po přihlášení získáte soukromý odkaz pro její správu.</p></>}{!open && <Link className="public-event-cta secondary" to="/">Prohlédnout další akce <span aria-hidden="true">↗</span></Link>}</section>}
+      : <section id="prihlaseni" className={`public-event-panel public-registration-panel registration-${registration.status}`} aria-labelledby="registration-title">
+        <span className={`public-registration-badge status-${registration.status}`}>{registration.label}</span>
+        <h2 id="registration-title">{registration.canRegister ? 'Přihlásit tým' : event.cancelled || event.lifecycleStatus === 'cancelled' ? 'Akce byla zrušena' : 'Přihlášení týmu'}</h2>
+        <p>{registrationExplanation(event, now)}</p>
+        {registration.canRegister && <p className="public-registration-note">Bez vytváření účtu. Stačí údaje o týmu a kontaktní e-mail.</p>}
+        {error && <p className="round-editor-error" role="alert">{error}</p>}
+        {showForm ? <>
+          <RegistrationForm values={retry?.values ?? values} readOnly={!!retry} minimum={event.teamSizeMin}
+            maximum={event.teamSizeMax} pending={pending} submitLabel={registration.canRegister ? 'Přihlásit tým' : 'Ověřit přihlášení'}
+            onChange={setValues} onSubmit={(submittedValues) => void submit(submittedValues)} />
+          <p className="public-registration-privacy">Kontaktní e-mail ani údaje o registraci se veřejně nezobrazují. Po přihlášení získáte soukromý odkaz pro její správu.</p>
+        </> : <Link className="public-event-cta secondary" to="/">Prohlédnout další akce <span aria-hidden="true">↗</span></Link>}
+      </section>}
     </div>
   </article>;
 }

@@ -1,12 +1,5 @@
-import QRCode from 'qrcode';
 import type { Credential } from './api';
-import { publicRegistrationUrl } from '../events/registrationSharing';
-export function refereeUrl(credential: Credential, config: { projectId: string; useEmulators: boolean }, origin: string) {
-  if (!/^[A-Za-z0-9_-]{1,150}$/u.test(credential.accessId) || !/^[A-Za-z0-9_-]{43}$/u.test(credential.key)) throw new Error('Neplatný přístup.');
-  const base = new URL(publicRegistrationUrl(credential.eventId, config, origin));
-  return base.origin + '/referee/' + credential.eventId + '#access=' + credential.accessId + '&key=' + credential.key;
-}
-export const refereeQr = (url: string) => QRCode.toDataURL(url, { margin: 4, scale: 8, errorCorrectionLevel: 'M' });
+
 const storageKey = (eventId: string) => 'referee-access-v2:' + eventId;
 const legacyKey = (eventId: string) => 'referee-access-v1:' + eventId;
 export const refereeAccessMessages = {
@@ -22,19 +15,20 @@ export function refereeAccessReason(issue: unknown): RefereeAccessReason | null 
   const reason = error?.details?.refereeAccess;
   return error?.code === 'functions/permission-denied' && typeof reason === 'string' && Object.hasOwn(refereeAccessMessages, reason) ? reason as RefereeAccessReason : null;
 }
-function validCredential(value: unknown, eventId: string): value is Credential {
+function validCredential(value: unknown, eventId: string): value is Credential & { expiresAt?: unknown } {
   const data = value as Partial<Credential> | null;
   return data?.eventId === eventId && typeof data.accessId === 'string' && /^[A-Za-z0-9_-]{1,150}$/u.test(data.accessId)
     && typeof data.key === 'string' && /^[A-Za-z0-9_-]{43}$/u.test(data.key);
 }
-function storedReferee(eventId: string): unknown {
-  try { return JSON.parse(localStorage.getItem(storageKey(eventId)) ?? 'null') as unknown; } catch { return null; }
+// An older tab must not overwrite or remove a replacement link.
+function hasReplacement(eventId: string, { accessId, key }: Credential) {
+  let stored: unknown;
+  try { stored = JSON.parse(localStorage.getItem(storageKey(eventId)) ?? 'null'); } catch { return false; }
+  return validCredential(stored, eventId) && (stored.accessId !== accessId || stored.key !== key);
 }
 export function rememberReferee(credential: Credential, expiresAt: string | null) {
   try {
-    const stored = storedReferee(credential.eventId);
-    // An older open tab must not overwrite a replacement link from another tab.
-    if (expiresAt !== null && validCredential(stored, credential.eventId) && (stored.accessId !== credential.accessId || stored.key !== credential.key)) return;
+    if (expiresAt !== null && hasReplacement(credential.eventId, credential)) return;
     localStorage.setItem(storageKey(credential.eventId), JSON.stringify({ ...credential, expiresAt }));
   } catch { /* Storage may be unavailable; the open panel still works. */ }
 }
@@ -44,24 +38,18 @@ export function consumeRefereeAccess(eventId: string): { credential: Credential 
   if (fragment) window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
   let legacy: string | null = null;
   try { legacy = sessionStorage.getItem(legacyKey(eventId)); sessionStorage.removeItem(legacyKey(eventId)); } catch { /* Storage may be disabled. */ }
-  if (fragment) {
-    const input = new URLSearchParams(fragment.slice(1));
-    const accessId = input.get('access') ?? '', key = input.get('key') ?? '';
-    const credential = { eventId, accessId, key };
-    if (!validCredential(credential, eventId)) { forgetReferee(eventId); return { credential: null, reason: 'not-found' }; }
-    // Expiry is learned from the first server-confirmed read, including migrated v1 grants.
-    rememberReferee(credential, null); return { credential, reason: null };
-  }
   try {
-    const stored = localStorage.getItem(storageKey(eventId));
-    const data: unknown = JSON.parse(stored ?? legacy ?? 'null');
+    const link = fragment ? new URLSearchParams(fragment.slice(1)) : null;
+    const stored = link ? null : localStorage.getItem(storageKey(eventId));
+    const data: unknown = link ? { eventId, accessId: link.get('access'), key: link.get('key') } : JSON.parse(stored ?? legacy ?? 'null');
     if (validCredential(data, eventId)) {
-      const expiresAt = (data as Credential & { expiresAt?: unknown }).expiresAt;
-      if (typeof expiresAt === 'string' && Number.isFinite(Date.parse(expiresAt))) {
-        // Device clocks can be ahead. Only the server decides expiry; retain a
-        // seven-day grace period before cleaning up an unused stored credential.
-        if (Date.parse(expiresAt) + 7 * 86400000 < Date.now()) { forgetReferee(eventId); return { credential: null, reason: 'expired' }; }
-      } else if (expiresAt != null) { forgetReferee(eventId); return { credential: null, reason: 'not-found' }; }
+      const { expiresAt } = data;
+      if (expiresAt != null) {
+        const expiry = typeof expiresAt === 'string' ? Date.parse(expiresAt) : NaN;
+        if (!Number.isFinite(expiry)) { forgetReferee(eventId); return { credential: null, reason: 'not-found' }; }
+        // Only the server decides expiry. Allow seven days of device clock skew before cleanup.
+        if (expiry + 7 * 86400000 < Date.now()) { forgetReferee(eventId); return { credential: null, reason: 'expired' }; }
+      }
       const credential = { eventId, accessId: data.accessId, key: data.key };
       if (!stored) rememberReferee(credential, null);
       return { credential, reason: null };
@@ -71,8 +59,7 @@ export function consumeRefereeAccess(eventId: string): { credential: Credential 
 }
 export function forgetReferee(eventId: string, credential?: Credential) {
   try {
-    const stored = storedReferee(eventId);
-    if (credential && validCredential(stored, eventId) && (stored.accessId !== credential.accessId || stored.key !== credential.key)) return;
+    if (credential && hasReplacement(eventId, credential)) return;
     localStorage.removeItem(storageKey(eventId));
   } catch { /* Storage may be disabled. */ }
   try { sessionStorage.removeItem(legacyKey(eventId)); } catch { /* Storage may be disabled. */ }

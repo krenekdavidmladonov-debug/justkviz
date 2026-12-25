@@ -5,7 +5,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { parseQuizAsset, quizAssetReference, validOwnedMedia, type OwnedMediaKind } from '@filmovy-kviz/quiz-domain';
 import { readDriveAsset, verifyDriveAsset } from '../drive/media-read.js';
 import { assetPath, mediaSignature } from './model.js';
-import { mediaBucket } from './storage.js';
+import { mediaBucket, readMetadata, storageGeneration, uploadChunks, type StorageFile, type StoredMetadata } from './storage.js';
 
 export interface QuizCopyStorageSource {
   readonly quizId: string;
@@ -24,7 +24,6 @@ export interface QuizCopyStorageDestination {
   readonly binding: string;
 }
 
-type StorageFile = ReturnType<ReturnType<typeof mediaBucket>['file']>;
 type CopyFile = Pick<StorageFile, 'getMetadata' | 'createReadStream' | 'createWriteStream'>;
 interface CopyBucket {
   file(path: string, options?: { generation: string }): CopyFile;
@@ -36,7 +35,6 @@ export interface QuizCopyStorageDependencies {
   readonly verifyDrive?: typeof verifyDriveAsset;
 }
 
-type StoredMetadata = NonNullable<Awaited<ReturnType<typeof readMetadata>>>;
 export interface QuizCopyStoragePin { readonly generation: string; readonly sha256: string }
 const digestPattern = /^[0-9a-f]{64}$/u;
 
@@ -50,26 +48,12 @@ function copyPending() {
   return new HttpsError('unavailable', 'Uložení kopie média se nepodařilo ověřit. Zkuste duplikaci znovu.', 'quiz-copy-media-retry');
 }
 
-function storageGeneration(value: unknown): value is string {
-  // The SDK's File generation selector is converted to a number.
-  return typeof value === 'string' && /^[1-9]\d*$/u.test(value) && Number.isSafeInteger(Number(value));
-}
-
 function checkStoragePin(metadata: StoredMetadata | undefined, source: QuizCopyStorageSource,
   failure: () => HttpsError, generation?: string): string {
   if (!metadata || !storageGeneration(metadata.generation) || (generation !== undefined && metadata.generation !== generation)
     || metadata.contentType !== source.contentType || Number(metadata.size) !== source.size
     || (metadata.contentEncoding !== undefined && metadata.contentEncoding !== '')) throw failure();
   return metadata.generation;
-}
-
-async function readMetadata(file: CopyFile) {
-  try {
-    return (await file.getMetadata())[0];
-  } catch (error) {
-    if (error && typeof error === 'object' && 'code' in error && Number(error.code) === 404) return undefined;
-    throw error;
-  }
 }
 
 async function readPinnedDigest(file: CopyFile, source: QuizCopyStorageSource, failure: () => HttpsError, bytes?: Buffer): Promise<string> {
@@ -104,10 +88,6 @@ async function useDrive<T>(operation: () => Promise<T>): Promise<T> {
     }
     throw copyPending();
   }
-}
-
-function* uploadChunks(bytes: Buffer) {
-  for (let start = 0; start < bytes.length; start += 64 * 1024) yield bytes.subarray(start, start + 64 * 1024);
 }
 
 function storageBinding(source: QuizCopyStorageSource, destination: QuizCopyStorageDestination): string {

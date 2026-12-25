@@ -286,16 +286,32 @@ export async function verifyPortableBackup({ assets, directory, signInOnline, or
     assert.equal(prepared.teams.length, 15);
     await button(player, 'Týmy a bodování').click();
     const points = [4,4,3.5,3,2.5,2.5,2,2,2,1.5,1.5,1,1,0.5,0];
+    const [other, rival] = await Promise.all(['QA03', 'QA01'].map(async name => {
+      const tab = await offline.newPage();
+      await tab.goto(href);
+      await button(tab, 'Týmy a bodování').click();
+      await tab.getByLabel('Kolo připraveného kvízu').selectOption(prepared.rounds[0].id);
+      await tab.getByLabel('Body — ' + name).fill(name === 'QA03' ? '3,5' : '1');
+      return tab;
+    }));
     for (const [i, round] of prepared.rounds.entries()) {
       await player.getByLabel('Kolo připraveného kvízu').selectOption(round.id);
       const scores = [];
       for (const team of prepared.teams) {
         const value = i ? 1 : points[Number(team.name.slice(2)) - 1];
-        await player.getByLabel('Body — ' + team.name, { exact: true }).fill(String(value));
+        if (i || team.name !== 'QA03') await player.getByLabel('Body — ' + team.name, { exact: true }).fill(String(value));
         scores.push({ teamId: team.id, halfPoints: value * 2, expectedRevision: 0, reason: '' });
       }
       await button(player, 'Uložit body celého kola').click();
       await expect(player.getByText('Body kola jsou potvrzené.')).toBeVisible();
+      if (!i) {
+        await button(other, 'Uložit body celého kola').click();
+        await expect(player.getByLabel('Body — QA03')).toHaveValue('3,5');
+        await expect(other.getByLabel('Body — QA01')).toHaveValue('4');
+        await expect(rival.locator('.score-conflict')).toContainText('Aktuálně uloženo');
+        await expect(rival.getByLabel('Body — QA01')).toHaveValue('1');
+        await Promise.all([other.close(), rival.close()]);
+      }
       await f.call('saveEventScore', { eventId, snapshotId: f.snapshotId, roundId: round.id, scores, requestId: randomUUID() });
     }
     await button(player, 'Zpět do kvízu').click();

@@ -1,16 +1,18 @@
+import { Timestamp } from '../functions/node_modules/firebase-admin/lib/firestore/index.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { parsePoints, parseRoundPoints, pointsText, scoreLabel } from '../apps/web/src/features/scoring/model';
 import { parseScoreRequest, parseRoundScoreRequest } from '../functions/src/scoring/validation';
-import { commitRoundScores } from '../functions/src/scoring/core';
+import { commitScore, commitRoundScores, scoreHash } from '../functions/src/scoring/core';
 
-const fake = vi.hoisted(() => ({ documents: new Map<string, unknown>(), writes: [] as { path: string; data: unknown }[] }));
-vi.mock('../functions/src/access/authorization.js', () => ({ runAccessTransaction: (_db: unknown, handler: (tx: unknown) => unknown) => handler({
-  get: (ref: { path: string }) => Promise.resolve({ exists: fake.documents.has(ref.path), data: () => fake.documents.get(ref.path) }),
+const fake = vi.hoisted(() => ({ update: vi.fn(), documents: new Map<string, unknown>(), writes: [] as { path: string; data: unknown }[] }));
+const read = (ref: { path: string }) => Promise.resolve({ exists: fake.documents.has(ref.path), data: () => fake.documents.get(ref.path) });
+vi.mock('../functions/src/access/authorization.js', () => ({ runAccessTransaction: (_db: unknown, handler: (tx: unknown, get: typeof read) => unknown) => handler({
+  get: read,
   getAll: (...refs: { path: string }[]) => Promise.resolve(refs.map(ref => ({ exists: fake.documents.has(ref.path), data: () => fake.documents.get(ref.path) }))),
   set: (ref: { path: string }, data: unknown) => fake.writes.push({ path: ref.path, data }),
   create: (ref: { path: string }, data: unknown) => fake.writes.push({ path: ref.path, data }),
-  update: (ref: { path: string }, data: unknown) => fake.writes.push({ path: ref.path, data }),
-}) }));
+  update: fake.update,
+}, read) }));
 vi.mock('../functions/node_modules/firebase-admin/lib/esm/firestore/index.js', async () => {
   const original = await import('../functions/node_modules/firebase-admin/lib/firestore/index.js');
   const ref = (path: string): object => ({ path, collection: (name: string) => ({ doc: (id: string) => ref(path + '/' + name + '/' + id) }) });
@@ -62,6 +64,7 @@ describe('atomic round scoring', () => {
   const authorize = vi.fn(() => Promise.resolve({ key: 'actor', audit: { actorUid: 'actor' } }));
   beforeEach(() => {
     fake.documents.clear(); fake.writes.length = 0; authorize.mockClear();
+    fake.update.mockImplementation((ref: { path: string }, data: unknown) => fake.writes.push({ path: ref.path, data }));
     fake.documents.set('events/e', { lifecycleStatus: 'ready', revision: 1, quizAssignment: { snapshotId: 's' }, scoring: { unitScale: 2, started: false } });
     fake.documents.set('quizSnapshots/s', {}); fake.documents.set('quizSnapshots/s/rounds/r', {});
     for (const teamId of ['a', 'b']) fake.documents.set('events/e/registrations/' + teamId, { eventId: 'e', status: 'accepted' });
@@ -70,6 +73,46 @@ describe('atomic round scoring', () => {
     const input = request();
     expect(parseRoundScoreRequest({ ...input, scores: [...input.scores].reverse() })).toEqual(input);
     for (const patch of [{ scores: [] }, { scores: [input.scores[0], input.scores[0]] }, { scores: Array.from({ length: 201 }, (_, i) => ({ ...input.scores[0], teamId: String(i) })) }, { scores: [{ ...input.scores[0], actorUid: 'forged' }] }, { actorUid: 'forged' }, { scores: [{ ...input.scores[0], halfPoints: .5 }] }]) expect(() => parseRoundScoreRequest({ ...input, ...patch })).toThrow();
+  });
+  it('preserves the single-team receipt, response and conflict format alongside a one-team round', async () => {
+    const { scores, ...ids } = request();
+    const single = { ...ids, ...scores[0]! };
+    const saved = await commitScore(single, authorize);
+    expect(saved).toEqual({ scoreId: scoreHash(['a', 'r']), revision: 1, halfPoints: 0 });
+    const key = 'events/e/scoreOperations/' + scoreHash(['actor', 'e', 'saveEventScore', ids.requestId]);
+    fake.documents.set(key, fake.writes.find(write => write.path === key)!.data);
+    fake.writes.length = 0;
+    expect(await commitScore(single, authorize)).toEqual(saved);
+    expect(fake.writes).toHaveLength(0);
+    expect(await commitRoundScores({ ...ids, scores: [scores[0]!] }, authorize)).toEqual({ scores: [{ teamId: 'a', ...saved }] });
+    fake.documents.set('events/e/scores/' + saved.scoreId, { ...single, revision: 1 });
+    await expect(commitScore({ ...single, requestId: 'other' }, authorize)).rejects.toMatchObject({ code: 'aborted', details: { revision: 1, halfPoints: 0 } });
+  });
+  it('pins the opening write to its event version and rejects a concurrent reset on retry', async () => {
+    const event = fake.documents.get('events/e') as Record<string, unknown>, startVersion = Timestamp.now();
+    fake.update.mockImplementationOnce((_ref, _data, condition) => {
+      expect(condition).toEqual({ lastUpdateTime: startVersion });
+      fake.documents.set('events/e', { ...event, scoring: { unitScale: 2, started: false, epoch: 1 } });
+      fake.writes.length = 0; // Firestore rolls back this attempt.
+      throw Object.assign(new Error('event changed'), { code: 9 });
+    });
+    const check = vi.fn(async (_tx: unknown, opening: boolean) => opening ? { ...await authorize(), event, startVersion } : authorize());
+    await expect(commitRoundScores(request(), check)).rejects.toMatchObject({ code: 'aborted' });
+    expect(check.mock.calls.map(([, opening]) => opening)).toEqual([true, false]);
+    expect(fake.writes).toHaveLength(0);
+  });
+  it('checks access again before replaying a receipt during a concurrent opening write', async () => {
+    await commitRoundScores(request(), authorize);
+    const receipt = fake.writes.find(write => write.path.includes('/scoreOperations/'))!;
+    fake.documents.set(receipt.path, receipt.data); fake.writes.length = 0;
+    const event = fake.documents.get('events/e') as Record<string, unknown>;
+    const check = vi.fn(async (_tx: unknown, opening: boolean) => {
+      if (!opening) throw new Error('revoked');
+      return { ...await authorize(), event, startVersion: Timestamp.now() };
+    });
+    await expect(commitRoundScores(request(), check)).rejects.toThrow('revoked');
+    expect(check.mock.calls.map(([, opening]) => opening)).toEqual([true, false]);
+    expect(fake.writes).toHaveLength(0);
   });
   it('commits both scores, their independent history, one receipt and scoring-start marker together', async () => {
     const response = await commitRoundScores(request(), authorize);

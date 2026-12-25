@@ -1,6 +1,6 @@
 import { AnswerYoutubeField } from './AnswerYoutubeField';
 import { AnswerLengthWarning } from '../preflight/AnswerLengthMeasurement';
-import { parseQuizAsset, directMediaKind, type EditorAppearance } from '@filmovy-kviz/quiz-domain';
+import { parseQuizAsset, directMediaKind } from '@filmovy-kviz/quiz-domain';
 import { MediaUploadField } from '../media/MediaUploadField';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
@@ -12,7 +12,7 @@ import type { SemanticQuizModel, SemanticRound, SemanticSystemSection } from './
 import { questionTypeLabels, semanticQuestionType } from './semanticModel';
 import { clipDuration, formatHumanTime, parseHumanTime } from './time';
 import type { EditorQuiz, EditorSlide, EditorValidationIssue } from './types';
-import { correctOptionIndex, validateQuestion } from './validation';
+import { correctOptionIndex, questionIssues } from './validation';
 
 /** Closed design controls do not need to render on each keystroke. */
 export function EditorDisclosure({ title, children, busy = false, field }: { readonly title: string; readonly children: () => ReactNode; readonly busy?: boolean; readonly field?: string }) {
@@ -29,7 +29,7 @@ function FieldIssues({ field, issues, visible }: { readonly field: string; reado
 }
 
 export function ReadinessSummary({ slide }: { readonly slide: EditorSlide }) {
-  const issues = validateQuestion(slide);
+  const issues = questionIssues(slide);
   const type = semanticQuestionType(slide);
   const rows = [
     { label: 'Otázka', ok: !issues.some((issue) => issue.field === 'prompt' && issue.severity === 'error') },
@@ -48,16 +48,7 @@ export function ReadinessSummary({ slide }: { readonly slide: EditorSlide }) {
   );
 }
 
-export function QuizSettingsForm({
-  quiz,
-  title,
-  description,
-  disabled,
-  onTitle,
-  onDescription,
-}: {
-  readonly appearance?: EditorAppearance;
-  readonly onAppearance?: (value: EditorAppearance) => void;
+export function QuizSettingsForm({ quiz, title, description, disabled, onTitle, onDescription }: {
   readonly quiz: EditorQuiz;
   readonly title: string;
   readonly description: string;
@@ -75,53 +66,43 @@ export function QuizSettingsForm({
   );
 }
 
-export function SystemSectionForm({
-  section,
-  slide,
-  model,
-  disabled,
-  onChange,
-}: {
-  readonly section: SemanticSystemSection;
+interface SlideFormProps {
   readonly slide: EditorSlide;
-  readonly model: SemanticQuizModel;
   readonly disabled: boolean;
   readonly onChange: (slide: EditorSlide) => void;
+}
+
+export function SystemSectionForm({ section, slide, model, disabled, onChange }: SlideFormProps & {
+  readonly section: SemanticSystemSection;
+  readonly model: SemanticQuizModel;
 }) {
   const set = <K extends keyof EditorSlide>(field: K, value: EditorSlide[K]) => onChange({ ...slide, [field]: value });
-  if (section.key === 'agenda') {
-    const automatic = slide.automaticAgenda === true;
-    const items = automatic ? generatedAgendaOptions(model.rounds, [...model.slideById.values()]) : slide.options;
-    return <section className="editor-form-stack" data-preflight-field="agenda">
-      <header className="content-form-heading"><span>Úvod kvízu</span><h2>Harmonogram</h2><p>{automatic ? 'Automaticky podle pořadí a názvů kol' : 'Uložený ruční harmonogram'}</p></header>
+  const agenda = section.key === 'agenda';
+  if (agenda || section.key === 'rules') {
+    const automatic = agenda && slide.automaticAgenda === true;
+    const items = automatic ? generatedAgendaOptions(model.rounds, [...model.slideById.values()])
+      : agenda || slide.options.length ? slide.options : defaultRules;
+    return <section className="editor-form-stack" data-preflight-field={agenda ? 'agenda' : undefined}>
+      <header className="content-form-heading"><span>Úvod kvízu</span><h2>{agenda ? 'Harmonogram' : 'Pravidla'}</h2>{agenda && <p>{automatic ? 'Automaticky podle pořadí a názvů kol' : 'Uložený ruční harmonogram'}</p>}</header>
       <label className="form-field">Nadpis<input disabled={disabled} value={slide.title} onChange={event => set('title', event.target.value)} /></label>
       <label className="form-field">Doprovodný text<textarea disabled={disabled} value={slide.text} onChange={event => set('text', event.target.value)} /></label>
-      <label className="binary-answer"><input type="checkbox" disabled={disabled} checked={automatic} onChange={event => onChange({ ...slide, automaticAgenda: event.target.checked, options: [...items] })} /> Automaticky podle kol</label>
-      {automatic ? <ol className="generated-agenda">{items.map(item => <li key={item}>{item}</li>)}</ol> : <label className="form-field">Položky · každá na vlastní řádek<textarea rows={6} disabled={disabled} value={slide.options.join('\n')} onChange={event => set('options', event.target.value.split('\n'))} /></label>}
-      <p className="field-help">Automatické položky se mění podle kol. Vlastní položky zůstanou zachované.</p>
+      {agenda ? <>
+        <label className="binary-answer"><input type="checkbox" disabled={disabled} checked={automatic} onChange={event => onChange({ ...slide, automaticAgenda: event.target.checked, options: [...items] })} /> Automaticky podle kol</label>
+        {automatic ? <ol className="generated-agenda">{items.map(item => <li key={item}>{item}</li>)}</ol> : <label className="form-field">Položky · každá na vlastní řádek<textarea rows={6} disabled={disabled} value={slide.options.join('\n')} onChange={event => set('options', event.target.value.split('\n'))} /></label>}
+        <p className="field-help">Automatické položky se mění podle kol. Vlastní položky zůstanou zachované.</p>
+      </> : <fieldset className="editor-fieldset" disabled={disabled}>
+        <legend>Pravidla pro hráče</legend>
+        {items.map((rule, index) => (
+          <div className="inline-editor-row" key={index}>
+            <span>{index + 1}.</span>
+            <input aria-label={`Pravidlo ${index + 1}`} value={rule} onChange={(event) => set('options', items.map((item, itemIndex) => itemIndex === index ? event.target.value : item))} />
+            <button type="button" className="icon-button" aria-label={`Odstranit pravidlo ${index + 1}`} onClick={() => set('options', items.filter((_, itemIndex) => itemIndex !== index))}>×</button>
+          </div>
+        ))}
+        <button type="button" className="secondary-button compact-button" onClick={() => set('options', [...items, ''])}>+ Přidat pravidlo</button>
+        <button type="button" className="text-button" onClick={() => set('options', [...defaultRules])}>Obnovit výchozí pravidla</button>
+      </fieldset>}
     </section>;
-  }
-  if (section.key === 'rules') {
-    const rules = slide.options.length > 0 ? slide.options : defaultRules;
-    return (
-      <section className="editor-form-stack">
-        <header className="content-form-heading"><span>Úvod kvízu</span><h2>Pravidla</h2></header>
-        <label className="form-field">Nadpis<input disabled={disabled} value={slide.title} onChange={event => set('title', event.target.value)} /></label>
-        <label className="form-field">Doprovodný text<textarea disabled={disabled} value={slide.text} onChange={event => set('text', event.target.value)} /></label>
-        <fieldset className="editor-fieldset" disabled={disabled}>
-          <legend>Pravidla pro hráče</legend>
-          {rules.map((rule, index) => (
-            <div className="inline-editor-row" key={index}>
-              <span>{index + 1}.</span>
-              <input aria-label={`Pravidlo ${index + 1}`} value={rule} onChange={(event) => set('options', rules.map((item, itemIndex) => itemIndex === index ? event.target.value : item))} />
-              <button type="button" className="icon-button" aria-label={`Odstranit pravidlo ${index + 1}`} onClick={() => set('options', rules.filter((_, itemIndex) => itemIndex !== index))}>×</button>
-            </div>
-          ))}
-          <button type="button" className="secondary-button compact-button" onClick={() => set('options', [...rules, ''])}>+ Přidat pravidlo</button>
-          <button type="button" className="text-button" onClick={() => set('options', [...defaultRules])}>Obnovit výchozí pravidla</button>
-        </fieldset>
-      </section>
-    );
   }
   return (
     <section className="editor-form-stack">
@@ -132,14 +113,7 @@ export function SystemSectionForm({
   );
 }
 
-export function RoundSettingsForm({
-  round,
-  title,
-  slide,
-  disabled,
-  onTitle,
-  onChange,
-}: {
+export function RoundSettingsForm({ round, title, slide, disabled, onTitle, onChange }: {
   readonly round: SemanticRound;
   readonly title: string;
   readonly slide?: EditorSlide;
@@ -172,15 +146,12 @@ function PromptField({ slide, disabled, issues, showIssues, touch, onChange }: Q
   );
 }
 
-interface QuestionFormFieldProps {
+interface QuestionFormFieldProps extends SlideFormProps {
   readonly answersReadable?: boolean;
   readonly answersEditable?: boolean;
-  readonly slide: EditorSlide;
-  readonly disabled: boolean;
   readonly issues: readonly EditorValidationIssue[];
   readonly showIssues: (field: string) => boolean;
   readonly touch: (field: string) => void;
-  readonly onChange: (slide: EditorSlide) => void;
 }
 
 function ChoiceFields(props: QuestionFormFieldProps) {
@@ -214,8 +185,7 @@ function ChoiceFields(props: QuestionFormFieldProps) {
   );
 }
 
-function FreeAnswerField(props: QuestionFormFieldProps) {
-  const { slide, disabled, issues, showIssues, touch, onChange } = props;
+function FreeAnswerField({ slide, disabled, issues, showIssues, touch, onChange }: QuestionFormFieldProps) {
   return (
     <label className="form-field private-field" data-preflight-field="correctAnswer">Správná odpověď *
       <textarea aria-label="Správná odpověď *" rows={2} disabled={disabled} value={slide.correctAnswer} onBlur={() => touch('correctAnswer')} onChange={(event) => onChange({ ...slide, correctAnswer: event.target.value })} />
@@ -224,8 +194,7 @@ function FreeAnswerField(props: QuestionFormFieldProps) {
   );
 }
 
-function PlAnswerField(props: QuestionFormFieldProps) {
-  const { slide, disabled, issues, showIssues, touch, onChange } = props;
+function PlAnswerField({ slide, disabled, issues, showIssues, touch, onChange }: QuestionFormFieldProps) {
   const normalized = slide.correctAnswer.trim().toLocaleLowerCase('cs-CZ');
   const truthy = ['pravda', 'true', 'ano', '1'].includes(normalized);
   const falsy = ['lež', 'lez', 'false', 'ne', '0'].includes(normalized);
@@ -239,27 +208,21 @@ function PlAnswerField(props: QuestionFormFieldProps) {
   );
 }
 
-function TimeField({ label, field, value, disabled, issues, showIssue, touch, onChange }: {
+function TimeField({ label, field, slide, disabled, issues, showIssues, touch, onChange }: QuestionFormFieldProps & {
   readonly label: string;
   readonly field: 'clipStartSeconds' | 'clipEndSeconds';
-  readonly value: number | null;
-  readonly disabled: boolean;
-  readonly issues: readonly EditorValidationIssue[];
-  readonly showIssue: boolean;
-  readonly touch: () => void;
-  readonly onChange: (value: number | null) => void;
 }) {
+  const value = slide[field];
   const [text, setText] = useState(() => formatHumanTime(value));
   const [invalid, setInvalid] = useState(false);
-  const pendingLocalValue = useRef<{ readonly value: number | null } | null>(null);
+  const pending = useRef<number | null | undefined>(undefined);
   useEffect(() => {
-    if (pendingLocalValue.current !== null && Object.is(pendingLocalValue.current.value, value)) {
-      pendingLocalValue.current = null;
-      return;
+    // Keep partial input when its own parsed value comes back from the form.
+    if (!Object.is(pending.current, value)) {
+      setText(formatHumanTime(value));
+      setInvalid(false);
     }
-    pendingLocalValue.current = null;
-    setText(formatHumanTime(value));
-    setInvalid(false);
+    pending.current = undefined;
   }, [value]);
   return (
     <label className="form-field" data-preflight-field={field}>{label} *
@@ -268,12 +231,11 @@ function TimeField({ label, field, value, disabled, issues, showIssue, touch, on
         setText(next);
         const parsed = parseHumanTime(next);
         setInvalid(parsed === undefined);
-        const nextValue = parsed === undefined ? null : parsed;
-        pendingLocalValue.current = { value: nextValue };
-        onChange(nextValue);
-      }} onBlur={() => { touch(); const parsed = parseHumanTime(text); if (parsed !== undefined) setText(formatHumanTime(parsed)); }} />
+        pending.current = parsed ?? null;
+        onChange({ ...slide, [field]: pending.current });
+      }} onBlur={() => { touch(field); const parsed = parseHumanTime(text); if (parsed !== undefined) setText(formatHumanTime(parsed)); }} />
       {invalid && <p className="field-validation error" role="alert">Použijte formát mm:ss nebo mm:ss.s.</p>}
-      <FieldIssues field={field} issues={issues} visible={showIssue} />
+      <FieldIssues field={field} issues={issues} visible={showIssues(field)} />
     </label>
   );
 }
@@ -281,8 +243,7 @@ function TimeField({ label, field, value, disabled, issues, showIssue, touch, on
 function MediaTimingFields(props: QuestionFormFieldProps) {
   const { slide, disabled, issues, showIssues, touch, onChange } = props;
   const mediaKind = semanticQuestionType(slide) === 'audio' ? 'audio' : 'video';
-  const [command, setCommand] = useState<MediaPlaybackCommand>('idle');
-  const [generation, setGeneration] = useState(0);
+  const [playback, setPlayback] = useState({ command: 'idle' as MediaPlaybackCommand, generation: 0 });
   const [currentTimeRequest, setCurrentTimeRequest] = useState(0);
   const [captureTarget, setCaptureTarget] = useState<'start' | 'end'>('start');
   const [mediaStatus, setMediaStatus] = useState('Přehrávač není načtený.');
@@ -290,11 +251,11 @@ function MediaTimingFields(props: QuestionFormFieldProps) {
     touch('mediaSource');
     touch('clipStartSeconds');
     touch('clipEndSeconds');
-    setGeneration((value) => value + 1);
-    setCommand(next);
+    setPlayback(current => ({ command: next, generation: current.generation + 1 }));
     setMediaStatus(next === 'stop' ? 'Ukázka je zastavená.' : next === 'idle' ? 'Načítám ukázku.' : 'Spouštím ukázku.');
   };
   const duration = clipDuration(slide.clipStartSeconds, slide.clipEndSeconds);
+  const youtubeId = youtubeVideoId(slide.mediaSource);
   const capture = (target: 'start' | 'end') => {
     touch(target === 'start' ? 'clipStartSeconds' : 'clipEndSeconds');
     setCaptureTarget(target);
@@ -304,23 +265,22 @@ function MediaTimingFields(props: QuestionFormFieldProps) {
     <fieldset className="editor-fieldset media-timing-editor">
       <legend>Ukázka</legend>
       <div data-preflight-field="mediaSource"><MediaUploadField key={slide.id + ':source:' + mediaKind} kind={mediaKind} label="Zdroj ukázky" value={slide.mediaSource} disabled={disabled} onReady={value => {
-        setCurrentTimeRequest(0); setCommand('stop'); setGeneration(g => g + 1); setMediaStatus(value ? 'Zdroj rozpoznán. Načtěte přehrávač a zkontrolujte nové časování.' : 'Zdroj odebrán.');
+        setCurrentTimeRequest(0); setPlayback(current => ({ command: 'stop', generation: current.generation + 1 })); setMediaStatus(value ? 'Zdroj rozpoznán. Načtěte přehrávač a zkontrolujte nové časování.' : 'Zdroj odebrán.');
         onChange({ ...slide, mediaSource: value, clipStartSeconds: null, clipEndSeconds: null });
       }} /><FieldIssues field="mediaSource" issues={issues} visible={showIssues('mediaSource')} /></div>
-      {youtubeVideoId(slide.mediaSource) && <p className="field-help">YouTube zobrazuje svůj přehrávač a může omezit vložení. Pro zvuk bez názvu a náhledu použijte vlastní audio.</p>}
+      {youtubeId && <p className="field-help">YouTube zobrazuje svůj přehrávač a může omezit vložení. Pro zvuk bez názvu a náhledu použijte vlastní audio.</p>}
       <div className="media-time-grid">
-        <TimeField key={slide.id + slide.mediaSource + ":start"} label="Začátek ukázky" field="clipStartSeconds" value={slide.clipStartSeconds} disabled={disabled} issues={issues} showIssue={showIssues('clipStartSeconds')} touch={() => touch('clipStartSeconds')} onChange={(value) => onChange({ ...slide, clipStartSeconds: value })} />
-        <TimeField key={slide.id + slide.mediaSource + ":end"} label="Konec ukázky" field="clipEndSeconds" value={slide.clipEndSeconds} disabled={disabled} issues={issues} showIssue={showIssues('clipEndSeconds')} touch={() => touch('clipEndSeconds')} onChange={(value) => onChange({ ...slide, clipEndSeconds: value })} />
+        <TimeField {...props} key={slide.id + slide.mediaSource + ":start"} label="Začátek ukázky" field="clipStartSeconds" />
+        <TimeField {...props} key={slide.id + slide.mediaSource + ":end"} label="Konec ukázky" field="clipEndSeconds" />
       </div>
       <p className="clip-duration">Délka ukázky: <strong>{duration === null ? '—' : formatHumanTime(duration)}</strong></p>
-      {(youtubeVideoId(slide.mediaSource) !== undefined || Boolean(parseQuizAsset(slide.mediaSource)) || directMediaKind(slide.mediaSource) !== undefined) && (
+      {(youtubeId !== undefined || Boolean(parseQuizAsset(slide.mediaSource)) || directMediaKind(slide.mediaSource) !== undefined) && (
         <MediaPlayer
           className="youtube-player-shell editor-test-player"
           key={slide.id + slide.mediaSource}
           source={slide.mediaSource}
-          command={command}
+          {...playback}
           onPlayRequest={() => run('play')}
-          generation={generation}
           startSeconds={slide.clipStartSeconds ?? 0}
           {...(slide.clipEndSeconds === null ? {} : { endSeconds: slide.clipEndSeconds })}
           currentTimeRequest={currentTimeRequest}
@@ -344,37 +304,21 @@ function MediaTimingFields(props: QuestionFormFieldProps) {
 }
 
 export function QuestionForm({
-  answersReadable = true,
-  answersEditable = true,
-  notesReadable = true,
-  notesEditable = true,
-  slide,
-  number,
-  disabled,
-  showAllIssues,
-  touched,
-  onTouch,
-  onChange,
-  onNext,
-}: {
+  answersReadable = true, answersEditable = true, notesReadable = true, notesEditable = true,
+  slide, number, disabled, showAllIssues, touched, onTouch, onChange, onNext,
+}: SlideFormProps & {
   readonly answersReadable?: boolean;
   readonly answersEditable?: boolean;
   readonly notesReadable?: boolean;
   readonly notesEditable?: boolean;
-  readonly slide: EditorSlide;
   readonly number: number;
-  readonly disabled: boolean;
-  readonly defaultAppearance?: EditorAppearance;
-  readonly quizId?: string;
-  readonly onUploadPending?: ((pending: boolean) => void) | undefined;
   readonly showAllIssues: boolean;
   readonly touched: ReadonlySet<string>;
   readonly onTouch: (field: string) => void;
-  readonly onChange: (slide: EditorSlide) => void;
   readonly onNext?: () => void;
 }) {
   const type = semanticQuestionType(slide);
-  const issues = validateQuestion(slide).filter(issue => answersReadable || issue.field !== 'correctAnswer');
+  const issues = questionIssues(slide).filter(issue => answersReadable || issue.field !== 'correctAnswer');
   const props: QuestionFormFieldProps = {
     slide, disabled, issues, onChange, touch: onTouch, answersReadable, answersEditable,
     showIssues: (field) => showAllIssues || touched.has(field),
@@ -420,7 +364,7 @@ export function QuestionForm({
   );
 }
 
-export function SystemContentForm({ slide, disabled, onChange }: { readonly slide: EditorSlide; readonly disabled: boolean; readonly onChange: (slide: EditorSlide) => void }) {
+export function SystemContentForm({ slide, disabled, onChange }: SlideFormProps) {
   const set = <K extends keyof EditorSlide>(field: K, value: EditorSlide[K]) => onChange({ ...slide, [field]: value });
   const recap = slide.kind === 'recap';
   const title = recap ? 'Rekapitulace' : slide.kind === 'end' ? 'Závěr kvízu'

@@ -70,6 +70,20 @@ async function setText(field: string, value: string) {
   });
 }
 
+it('does not send remaining drafts after the editor closes during a save', async () => {
+  let finish!: (value: Awaited<ReturnType<typeof updateQuizSlide>>) => void;
+  vi.mocked(updateQuizSlide).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await render();
+  await setText('prompt', 'First change');
+  await act(async () => host.querySelectorAll<HTMLButtonElement>('.outline-question')[1]!.click());
+  await setText('prompt', 'Remaining change');
+  await act(async () => host.querySelector<HTMLButtonElement>('.round-editor-save .primary-button')!.click());
+  expect(updateQuizSlide).toHaveBeenCalledTimes(1);
+  await act(async () => root.render(null));
+  await act(async () => finish({ quizId: quiz.id, revision: 2, slideCount: 2, questionCount: 2, roundCount: 1 }));
+  expect(updateQuizSlide).toHaveBeenCalledTimes(1);
+});
+
 it('isolates the editor during a failed quiz switch and writes only to the retried quiz', async () => {
   const otherQuiz: EditorQuiz = { ...quiz, id: 'other', title: 'Druhý filmový večer', revision: 8 };
   let rejectOther!: (reason: Error) => void;
@@ -176,22 +190,30 @@ it('keeps a dirty question and its blocker when a same-quiz deep link is cancell
   expect(updateQuizSlide).not.toHaveBeenCalled();
 });
 
-it('visiting a missing system screen does not add its pristine local draft to automatic readiness', async () => {
+it('visiting a missing system screen does not add its pristine local draft to readiness', async () => {
   await render('?section=agenda');
   expect(host.textContent).toContain('Harmonogram');
   expect(host.querySelector('.readiness-chip')?.textContent).toBe('Zkontrolovat kvíz');
+  expect(runQuizPreflight).not.toHaveBeenCalled();
+  await act(async () => host.querySelector<HTMLButtonElement>('.readiness-chip')!.click());
   expect(vi.mocked(runQuizPreflight).mock.lastCall?.[0].slides.map(slide => slide.id)).toEqual(['q1', 'q2']);
   expect(vi.mocked(runQuizPreflight).mock.lastCall?.[1]).toEqual({ source: 'SAVED_QUIZ', hasUnsavedChanges: false });
 });
 
-it('keeps question and round trash controls inside item menus and confirms the actual question', async () => {
-  await render();
-  const remove = host.querySelector<HTMLButtonElement>('[data-question-id="q1"] .outline-item-actions .editor-delete-button')!;
-  expect(remove.getAttribute('aria-label')).toContain('Zadání q1'); const menu = remove.closest('details')!;
-  expect(menu.open).toBe(false);
-  await act(async () => menu.querySelector('summary')!.click());
+async function openActions(selector: string) {
+  const menu = host.querySelector<HTMLDetailsElement>(selector + ' .outline-item-actions')!;
+  if (!menu.open) await act(async () => menu.querySelector('summary')!.click());
   expect(menu.open).toBe(true);
-  expect(host.querySelector('.outline-round-header .outline-item-actions .editor-delete-button')?.getAttribute('aria-label')).toBe('Smazat kolo Filmy');
+  return menu.querySelector<HTMLButtonElement>('.editor-delete-button')!;
+}
+
+it('mounts actions only on demand and confirms the actual question', async () => {
+  await render();
+  expect(host.querySelector('.outline-action-panel')).toBeNull();
+  const round = await openActions('.outline-round-header');
+  expect(round.getAttribute('aria-label')).toBe('Smazat kolo Filmy');
+  const remove = await openActions('[data-question-id="q1"]');
+  expect(remove.getAttribute('aria-label')).toContain('Zadání q1');
   expect(host.querySelector('.editor-selection-actions button')?.textContent).toBe('Smazat otázku…');
   remove.focus(); await act(async () => remove.click());
   expect(host.querySelector('dialog')?.textContent).toContain('Zadání q1'); expect(host.querySelector('dialog')?.textContent).toContain('Kolo: Filmy');
@@ -205,7 +227,7 @@ it('deletes once with the rendered revision, blocks cancellation while pending, 
   let resolve!: (response: { quizId: string; revision: number; slideCount: number; questionCount: number; roundCount: number }) => void;
   vi.mocked(deleteQuizSlide).mockImplementation(() => new Promise(done => { resolve = done; }));
   vi.mocked(getEditorQuiz).mockResolvedValueOnce(quiz).mockResolvedValue({ ...quiz, revision: 2, slideCount: 1, questionCount: 1, slides: [{ ...question('q2', 1) }] });
-  await render(); await act(async () => host.querySelector<HTMLButtonElement>('[data-question-id="q1"] .outline-item-actions .editor-delete-button')!.click());
+  await render(); const remove = await openActions('[data-question-id="q1"]'); await act(async () => remove.click());
   const confirm = host.querySelector<HTMLButtonElement>('dialog .danger-button')!;
   await act(async () => { confirm.click(); confirm.click(); });
   expect(deleteQuizSlide).toHaveBeenCalledExactlyOnceWith('quiz', 1, 'q1'); expect(confirm.disabled).toBe(true);
@@ -230,7 +252,7 @@ it('names the round before deletion and preserves the existing move-questions op
   const q3 = { ...question('q3', 3), roundId: 'r2', roundTitle: 'Seriály' };
   vi.mocked(getEditorQuiz).mockResolvedValue({ ...quiz, slideCount: 3, questionCount: 3, roundCount: 2, slides: [...quiz.slides, q3] });
   vi.mocked(removeQuizRound).mockRejectedValue(new Error('stale'));
-  await render(); await act(async () => host.querySelector<HTMLButtonElement>('[data-round-id="r1"] .outline-round-header .outline-item-actions .editor-delete-button')!.click());
+  await render(); const remove = await openActions('[data-round-id="r1"] .outline-round-header'); await act(async () => remove.click());
   expect(host.querySelector('dialog h2')?.textContent).toBe('Smazat kolo „Filmy“?');
   expect(host.querySelector('dialog')?.textContent).toContain('Smazat kolo včetně 2 otázek');
   await act(async () => [...host.querySelectorAll<HTMLButtonElement>('dialog button')].find(button => button.textContent === 'Přesunout otázky a smazat kolo')!.click());
@@ -240,7 +262,7 @@ it('names the round before deletion and preserves the existing move-questions op
 
 it('uses the existing round deletion operation and retains the modal after failure', async () => {
   vi.mocked(removeQuizRound).mockRejectedValue(new Error('offline'));
-  await render(); await act(async () => host.querySelector<HTMLButtonElement>('.outline-round-header .outline-item-actions .editor-delete-button')!.click());
+  await render(); const remove = await openActions('.outline-round-header'); await act(async () => remove.click());
   await act(async () => host.querySelector<HTMLButtonElement>('dialog .danger-button')!.click());
   expect(removeQuizRound).toHaveBeenCalledExactlyOnceWith('quiz', 1, 'r1', 'delete');
   expect(host.querySelector('dialog [role="alert"]')?.textContent).toContain('nepodařilo uložit');
@@ -248,9 +270,13 @@ it('uses the existing round deletion operation and retains the modal after failu
 
 it('disables deletion without permission and while edits remain unsaved', async () => {
   access.denied = ['quiz.delete']; await render();
-  expect([...host.querySelectorAll<HTMLButtonElement>('.outline-item-actions .editor-delete-button, .editor-selection-actions button')].every(button => button.disabled)).toBe(true);
+  expect((await openActions('.outline-question-row')).disabled).toBe(true);
+  expect((await openActions('.outline-round-header')).disabled).toBe(true);
+  expect(host.querySelector<HTMLButtonElement>('.editor-selection-actions button')?.disabled).toBe(true);
   access.denied = []; await render(); await setText('prompt', 'Rozepsané zadání');
-  expect([...host.querySelectorAll<HTMLButtonElement>('.outline-item-actions .editor-delete-button, .editor-selection-actions button')].every(button => button.disabled)).toBe(true);
+  expect((await openActions('.outline-question-row')).disabled).toBe(true);
+  expect((await openActions('.outline-round-header')).disabled).toBe(true);
+  expect(host.querySelector<HTMLButtonElement>('.editor-selection-actions button')?.disabled).toBe(true);
   expect(deleteQuizSlide).not.toHaveBeenCalled(); expect(removeQuizRound).not.toHaveBeenCalled();
 });
 
@@ -258,6 +284,7 @@ it('clean question navigation keeps checked readiness and performs no new reads 
   const slides = Array.from({ length: 180 }, (_, index) => question(`q${index + 1}`, index + 1));
   vi.mocked(getEditorQuiz).mockResolvedValue({ ...quiz, slides, slideCount: 180, questionCount: 180 });
   await render();
+  await act(async () => host.querySelector<HTMLButtonElement>('.readiness-chip')!.click());
   const calls = vi.mocked(runQuizPreflight).mock.calls.length;
   const selections = [17, 65, 129, 179, 0];
   for (const index of selections) {
@@ -275,6 +302,7 @@ it('keeps the saved library status distinct from editorial findings and allows p
   vi.mocked(getEditorQuiz).mockResolvedValue({ ...quiz, status: 'ready', slides: [{ ...question('q1', 1), correctAnswer: '' }] });
   await render();
   expect(host.querySelector('.quiz-status')?.textContent).toBe('Připravený');
+  await act(async () => host.querySelector<HTMLButtonElement>('.readiness-chip')!.click());
   const checked = vi.mocked(runQuizPreflight).mock.results.at(-1)?.value as ReturnType<typeof runQuizPreflight> | undefined;
   expect(checked?.blockerCount).toBeGreaterThan(0);
   expect(host.querySelector<HTMLButtonElement>('.practice-button')?.disabled).toBe(false);
@@ -450,8 +478,8 @@ it('debounces edits, hides stale results and checks only the newest complete wor
   vi.mocked(getEditorQuiz).mockResolvedValue({ ...quiz, slideCount: 3,
     slides: [intro, ...quiz.slides.map(slide => ({ ...slide, position: slide.position + 1 }))] });
   await render();
-  const calls = vi.mocked(runQuizPreflight).mock.calls.length;
   await act(async () => host.querySelector<HTMLButtonElement>('.readiness-chip')!.click());
+  const calls = vi.mocked(runQuizPreflight).mock.calls.length;
   expect(host.querySelector('[data-preflight-status]')?.getAttribute('data-preflight-status')).toBe('READY');
   await setText('prompt', '');
   expect(host.querySelector('.readiness-chip')?.textContent).toBe('Zkontrolovat kvíz');
@@ -473,6 +501,42 @@ it('debounces edits, hides stale results and checks only the newest complete wor
   expect(host.textContent).not.toContain('Chybí zadání otázky');
   const practice = [...host.querySelectorAll('button')].find(button => button.textContent === 'Zkouška');
   expect(practice?.disabled).toBe(true);
+
+  await act(async () => host.querySelector<HTMLButtonElement>('.readiness-chip')!.click());
+  await setText('prompt', 'Změna při zavřené kontrole');
+  await advance(100);
+  await act(async () => host.querySelector<HTMLButtonElement>('.readiness-chip')!.click());
+  expect(host.querySelector('[data-preflight-status]')).toBeNull();
+  expect(host.textContent).toContain('Aktualizuji připravenost');
+  expect(runQuizPreflight).toHaveBeenCalledTimes(calls + 1);
+  await advance(120);
+  expect(runQuizPreflight).toHaveBeenCalledTimes(calls + 2);
+  expect(vi.mocked(runQuizPreflight).mock.lastCall?.[0].slides.find(slide => slide.id === 'q1')?.text).toBe('Změna při zavřené kontrole');
+});
+
+it('retains the title, description and templates together when a settings save is retried', async () => {
+  const resultTemplates = { final: { title: 'Vítězové' } };
+  vi.mocked(getEditorQuiz).mockResolvedValue({ ...quiz, resultTemplates });
+  vi.mocked(updateQuizMetadata).mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ quizId: quiz.id, revision: 2, slideCount: 2, roundCount: 1, questionCount: 2 });
+  await render('');
+  const form = host.querySelector('[aria-labelledby="quiz-settings-title"]')!;
+  const title = form.querySelector('input')!, description = form.querySelector('textarea')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(title, 'Nový večer');
+    title.dispatchEvent(new Event('input', { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(description, 'Změněný popis');
+    description.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const save = () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Uložit vše')!.click();
+  await act(async () => save());
+  expect(title.value).toBe('Nový večer');
+  expect(description.value).toBe('Změněný popis');
+  await act(async () => save());
+  expect(vi.mocked(updateQuizMetadata).mock.calls).toEqual([
+    [quiz.id, 1, 'Nový večer', 'Změněný popis', expect.any(Object), {}, resultTemplates, {}],
+    [quiz.id, 1, 'Nový večer', 'Změněný popis', expect.any(Object), {}, resultTemplates, {}],
+  ]);
 });
 
 it('readiness includes parked edits from another question without saving or overwriting them', async () => {
@@ -480,13 +544,20 @@ it('readiness includes parked edits from another question without saving or over
   await setText('prompt', 'První rozepsané zadání');
   const second = [...host.querySelectorAll<HTMLButtonElement>('.outline-question')].find(button => button.textContent?.includes('Zadání q2'))!;
   await act(async () => second.click());
+  await setText('correctAnswer', 'Pracovní verze');
+  await advance(220);
   await setText('correctAnswer', 'Druhá rozepsaná odpověď');
   await advance(220);
+  expect(runQuizPreflight).not.toHaveBeenCalled();
+  await act(async () => host.querySelector<HTMLButtonElement>('.readiness-chip')!.click());
+  expect(host.textContent).not.toContain('Aktualizuji připravenost');
   const checked = vi.mocked(runQuizPreflight).mock.lastCall?.[0];
   expect(checked?.slides.find(slide => slide.id === 'q1')?.text).toBe('První rozepsané zadání');
   expect(checked?.slides.find(slide => slide.id === 'q2')?.correctAnswer).toBe('Druhá rozepsaná odpověď');
   expect(quiz.slides[0]?.text).toBe('Zadání q1');
   expect(quiz.slides[1]?.correctAnswer).toBe('Odpověď');
+  await act(async () => host.querySelector<HTMLButtonElement>('.outline-question')!.click());
+  expect(questionField('prompt').value).toBe('První rozepsané zadání');
 });
 
 it('a readiness deep link opens and focuses the lazy appearance section for an invalid background', async () => {

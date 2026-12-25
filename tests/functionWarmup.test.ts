@@ -15,10 +15,10 @@ const scoring = await import('../functions/src/scoring/callables');
 const referee = await import('../functions/src/referee/callables');
 const { securedOnCall } = await import('../functions/src/access/authorization');
 const { generatePrintArtifact } = await import('../functions/src/print/endpoint');
-const targets = [leaderboard.createEventLiveSession, leaderboard.previewInterimResults, live.revealAnswer, scoring.saveEventScore, referee.readRefereeEvent];
+const targets = [leaderboard.createEventLiveSession, leaderboard.previewInterimResults, live.revealAnswer, scoring.saveEventScore, referee.readRefereeEvent, referee.saveRefereeScore];
 beforeEach(() => { io.mockClear(); });
 
-test('all five real callable handlers return only the constant ping without identity or data IO', async () => {
+test('all warmup handlers return only the constant ping without identity or data IO', async () => {
   for (const target of targets) {
     await expect(target.run({ data: { warmup: true } } as Parameters<typeof target.run>[0])).resolves.toEqual({ warmup: true });
     expect(target.__endpoint.minInstances).not.toBeTypeOf('number');
@@ -34,6 +34,18 @@ test.each([null, undefined, [], true, 'warmup', {}, { warmup: false }, { warmup:
     await expect(target.run({ data } as Parameters<typeof target.run>[0])).rejects.toBeDefined();
   }
   expect(io).not.toHaveBeenCalled();
+});
+
+test('a slide warmup cannot bypass authentication or grant public access', async () => {
+  for (const [name, data] of [['goToSlide', { sessionId: 'live', warmup: true }], ['updateQuizSlide', { quizId: 'quiz', warmup: true }]] as const) {
+    const handler = vi.fn();
+    const operation = securedOnCall(name, { region: 'europe-west1' }, handler);
+    for (const payload of [data, { warmup: true }]) {
+      expect(isCallableWarmup(name, payload)).toBe(false);
+      await expect(operation.run({ data: payload } as Parameters<typeof operation.run>[0])).rejects.toMatchObject({ code: 'unauthenticated' });
+    }
+    expect(handler).not.toHaveBeenCalled();
+  }
 });
 
 test('the shared wrapper exposes a ping only for its four explicit operation names', async () => {

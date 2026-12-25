@@ -81,11 +81,11 @@ export function AdminPrintCenterPage() {
       ? { artifactType, disposition: 'inline', mode: teamMode, ...(teamMode === 'single' ? { teamId } : {}), ...presentation }
       : { artifactType, disposition: 'inline', ...presentation };
   }, [artifactType, teamMode, teamId, layout, colorMode]);
+  const { title, private: privateArtifact } = ARTIFACTS.find(item => item.type === artifactType)!;
+  const teamSheets = artifactType === 'team-sheets';
   const teamCount = registrations.length;
-  const formInvalid = (artifactType === 'score-table' && (teamCount === 0 || teamCount > 30))
-    || (artifactType === 'team-sheets' && teamMode === 'single' && !teamId)
-    || (artifactType === 'team-sheets' && teamMode === 'all' && (teamCount === 0 || teamCount > 30));
-  const privateArtifact = artifactType === 'answer-key' || artifactType === 'organizer-sheets';
+  const needsRoster = artifactType === 'score-table' || (teamSheets && teamMode === 'all');
+  const formInvalid = (needsRoster && (teamCount === 0 || teamCount > 30)) || (teamSheets && teamMode === 'single' && !teamId);
   const permitted = canExport && (!privateArtifact || canReadAnswers);
   const consentKey = JSON.stringify([scope, event?.quizAssignment?.snapshotId, artifactType, canExport, canReadAnswers]);
   const confirmed = !privateArtifact || privateConsent === consentKey;
@@ -148,15 +148,15 @@ export function AdminPrintCenterPage() {
                     <button type="button" className={`print-artifact-card${artifactType === artifact.type ? ' is-selected' : ''}`} disabled={restricted} aria-pressed={artifactType === artifact.type} onClick={() => { setPrivateConsent(null); setArtifactType(artifact.type); }}>
                       <strong>{artifact.title}</strong><span>{artifact.description}</span>{restricted && <small>Nemáte oprávnění k tomuto dokumentu</small>}
                     </button>
-                    {artifact.private && <button type="button" className={`print-answer-key secondary-button${artifactType === 'answer-key' ? ' is-selected' : ''}`} disabled={!canExport || !canReadAnswers} aria-pressed={artifactType === 'answer-key'} onClick={() => { setPrivateConsent(null); setArtifactType('answer-key'); }}>Klíč správných odpovědí</button>}
+                    {artifact.private && <button type="button" className={`print-answer-key secondary-button${artifactType === 'answer-key' ? ' is-selected' : ''}`} disabled={restricted} aria-pressed={artifactType === 'answer-key'} onClick={() => { setPrivateConsent(null); setArtifactType('answer-key'); }}>Klíč správných odpovědí</button>}
                   </div>;
                 })}
               </div>
             </section>
-            {artifactType === 'team-sheets' && <fieldset className="print-mode"><legend>Archy pro</legend>{([
+            {teamSheets && <fieldset className="print-mode"><legend>Archy pro</legend>{([
               ['all', 'Všechny přijaté týmy'], ['single', 'Jeden tým'], ['generic', 'Prázdný arch bez jména'],
             ] as const).map(([value, label]) => <label key={value}><input type="radio" name="team-mode" value={value} checked={teamMode === value} onChange={() => setTeamMode(value)} />{label}</label>)}</fieldset>}
-            {artifactType === 'team-sheets' && teamMode === 'single' && <label className="form-field">Tým<select value={teamId} onChange={change => setTeamId(change.target.value)}>{registrations.map(team => <option key={team.id} value={team.id}>{team.teamName}</option>)}</select></label>}
+            {teamSheets && teamMode === 'single' && <label className="form-field">Tým<select value={teamId} onChange={change => setTeamId(change.target.value)}>{registrations.map(team => <option key={team.id} value={team.id}>{team.teamName}</option>)}</select></label>}
             <div className="print-color-field"><label className="form-field">Barevnost<select value={colorMode} aria-describedby={colorMode === 'grayscale' ? 'print-grayscale-help' : undefined} onChange={change => setColorMode(change.target.value as typeof colorMode)}><option value="color">Barevný — decentní akcenty</option><option value="grayscale">Černobílý</option></select></label>{colorMode === 'grayscale' && <p className="field-help" id="print-grayscale-help">V černobílém PDF se obrázkové logo nahradí textovým logem.</p>}</div>
             <details className="print-advanced">
               <summary>Další možnosti</summary>
@@ -167,14 +167,14 @@ export function AdminPrintCenterPage() {
             </details>
             {teamCount === 0 && !privateArtifact && <section className="print-empty-roster" role="status">
               <h2>Akce zatím nemá přijaté týmy</h2><p>Prázdný arch je dostupný hned. Bodovací tabulka až po přidání týmů.</p>
-              {artifactType !== 'team-sheets' && <button className="secondary-button" type="button" onClick={() => { setArtifactType('team-sheets'); setTeamMode('generic'); }}>Zobrazit prázdný arch</button>}
+              {!teamSheets && <button className="secondary-button" type="button" onClick={() => { setArtifactType('team-sheets'); setTeamMode('generic'); }}>Zobrazit prázdný arch</button>}
               <Link className="secondary-link" to={`/admin/events/${event.id}/registrations`}>Přidat týmy</Link>
             </section>}
-            {teamCount > 30 && artifactType === 'team-sheets' && <p className="field-help">Akce má více než 30 týmů. Vyberte jeden tým nebo prázdný arch.</p>}
+            {teamCount > 30 && teamSheets && <p className="field-help">Akce má více než 30 týmů. Vyberte jeden tým nebo prázdný arch.</p>}
           </aside>
         <section className="print-preview-panel" id="print-document-preview" aria-label="Náhled a stažení" tabIndex={-1}>
           <header className="print-preview-heading">
-            <div><h2>{ARTIFACTS.find(item => item.type === artifactType)?.title}</h2><p>{artifactType === 'team-sheets' || artifactType === 'organizer-sheets' ? '2 archy vedle sebe · A4 na šířku · tisk 100 % · rozstřihnout uprostřed' : 'A4 · tisk 100 %'} · {colorMode === 'grayscale' ? 'černobíle' : 'decentní barevné akcenty'}</p>{artifactType === 'team-sheets' && <p>{teamMode === 'all' ? 'Všechny týmy a právě jeden univerzální rezervní arch bez jména. Kolo na rezervě doplníte ručně.' : 'Každý list obsahuje dvě stejné kopie archu.'} Každé kolo zůstává celé na jedné straně archu.</p>}</div>
+            <div><h2>{title}</h2><p>{teamSheets || artifactType === 'organizer-sheets' ? '2 archy vedle sebe · A4 na šířku · tisk 100 % · rozstřihnout uprostřed' : 'A4 · tisk 100 %'} · {colorMode === 'grayscale' ? 'černobíle' : 'decentní barevné akcenty'}</p>{teamSheets && <p>{teamMode === 'all' ? 'Všechny týmy a právě jeden univerzální rezervní arch bez jména. Kolo na rezervě doplníte ručně.' : 'Každý list obsahuje dvě stejné kopie archu.'} Každé kolo zůstává celé na jedné straně archu.</p>}</div>
             <div className="print-actions">
               <a className="primary-button" aria-disabled={!readyPreview} tabIndex={readyPreview ? 0 : -1} href={readyPreview?.url} download={readyPreview?.filename}>{privateArtifact ? 'Stáhnout PDF se správnými odpověďmi' : 'Stáhnout PDF'}</a>
             </div>

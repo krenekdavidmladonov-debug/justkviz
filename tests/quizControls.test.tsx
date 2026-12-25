@@ -15,6 +15,8 @@ import { createLiveSession } from '../apps/web/src/features/live/liveApi';
 import type { QuizDetail } from '../apps/web/src/features/quizzes/types';
 
 const access = vi.hoisted(() => ({ denied: [] as string[] }));
+const prepare = vi.hoisted(() => vi.fn(() => new Promise<void>(() => {})));
+vi.mock('../apps/web/src/features/events/eventWarmup', () => ({ warmSlideActionOnce: prepare }));
 vi.mock('../apps/web/src/auth/AuthProvider', () => ({ useAuth: () => ({ can: (permission: string) => !access.denied.includes(permission) }) }));
 vi.mock('../apps/web/src/features/quizzes/quizRepository', () => ({ getQuizDetail: vi.fn() }));
 vi.mock('../apps/web/src/features/editor/editorRepository', () => ({ getEditorQuiz: vi.fn() }));
@@ -24,6 +26,7 @@ vi.mock('../apps/web/src/features/live/liveApi', () => ({ createLiveSession: vi.
 const quiz: QuizDetail = { id: 'quiz', title: 'Filmový večer', description: 'Popis', revision: 7, status: 'draft', roundCount: 1, questionCount: 1, rounds: [], createdAt: new Date(), updatedAt: new Date(), createdBy: 'test', updatedBy: 'test' };
 let host: HTMLDivElement, root: Root;
 beforeEach(() => {
+  prepare.mockClear();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); access.denied = [];
   vi.mocked(getQuizDetail).mockReset().mockResolvedValue(quiz);
   vi.mocked(getEditorQuiz).mockReset().mockResolvedValue({ ...quiz, revision: 7, slideCount: 0, slides: [] });
@@ -74,6 +77,7 @@ it('starts directly from detail without reading editorial readiness and guards d
   const router = await render(<QuizDetailPage />);
   expect(host.querySelector('a[href$="/readiness"]')?.textContent).toBe('Zkontrolovat připravenost');
   await act(async () => { button('Spustit kvíz').click(); button('Spustit kvíz').click(); });
+  expect(prepare).toHaveBeenCalledExactlyOnceWith({ quizId: 'quiz' });
   expect(createLiveSession).toHaveBeenCalledExactlyOnceWith('quiz'); expect(getEditorQuiz).not.toHaveBeenCalled();
   expect(router.state.location.pathname).toBe('/admin/live/session');
 });
@@ -96,5 +100,6 @@ it('keeps technical launch failure visible and stays on detail', async () => {
 });
 it('does not offer launch without event.live permission', async () => {
   access.denied = ['event.live']; await render(<QuizDetailPage />);
+  expect(prepare).not.toHaveBeenCalled();
   expect(button('Spustit kvíz')).toBeUndefined(); expect(createLiveSession).not.toHaveBeenCalled();
 });

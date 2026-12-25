@@ -37,12 +37,13 @@ function document(path: string): Ref {
     data: () => structuredClone(state.records[path]) }), collection: name => ({ doc: id => document(path + '/' + name + '/' + (id ?? 'synthetic-audit')) }) };
 }
 let serialized: Promise<unknown> = Promise.resolve();
-const database = { doc: document, collection: (name: string) => ({ doc: (id = 'synthetic-audit') => document(name + '/' + id) }),
+const getAll = (...refs: Ref[]) => Promise.all(refs.map(ref => ref.get()));
+const database = { doc: document, getAll, collection: (name: string) => ({ doc: (id = 'synthetic-audit') => document(name + '/' + id) }),
   runTransaction: <T>(handler: (tx: unknown) => Promise<T>) => {
     const operation = serialized.then(async () => {
       state.beforeTransaction?.();
       const pending: { ref: Ref; value: Record<string, unknown>; kind: 'set' | 'create' | 'update' }[] = [];
-      const result = await handler({ get: (ref: Ref) => ref.get(), getAll: (...refs: Ref[]) => Promise.all(refs.map(ref => ref.get())),
+      const result = await handler({ get: (ref: Ref) => ref.get(), getAll,
         set: (ref: Ref, value: Record<string, unknown>) => { pending.push({ ref, value, kind: 'set' }); },
         create: (ref: Ref, value: Record<string, unknown>) => { if (state.records[ref.path]) throw new Error('Immutable create conflict'); pending.push({ ref, value, kind: 'create' }); },
         update: (ref: Ref, value: Record<string, unknown>) => { if (!state.records[ref.path]) throw new Error('Missing update target'); pending.push({ ref, value, kind: 'update' }); },

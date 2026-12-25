@@ -1,6 +1,7 @@
 import { buildSemanticQuizModel, questionRoundAtGap, generatedAgendaOptions, mapEditorSlide, mergeStoredDesign, normalizeSlideDesign, mergeStoredPrintTemplate } from '@filmovy-kviz/quiz-domain';
 import { assertQuizAssets } from '../media/model.js';
-import { getApps, initializeApp } from 'firebase-admin/app';
+import { isDeepStrictEqual } from 'node:util';
+import '../admin.js';
 import {
   FieldValue,
   getFirestore,
@@ -8,8 +9,8 @@ import {
   type DocumentSnapshot,
   type Transaction,
 } from 'firebase-admin/firestore';
-import { HttpsError, type CallableRequest } from 'firebase-functions/v2/https';
-import { accessActor, authorize, authorizeOperation, freshIdentity, securedOnCall, runAccessTransaction, grantCreatedResource, currentMembership } from '../access/authorization.js';
+import { HttpsError } from 'firebase-functions/v2/https';
+import { type AccessRead, type AuthIdentity, accessActor, assertScope, membership, authorize, authorizeOperation, freshIdentity, securedOnCall, runAccessTransaction, grantCreatedResource, currentMembership } from '../access/authorization.js';
 import { preserveHiddenFields, protectPrivateMedia, protectSlideFields } from '../access/editor-fields.js';
 import { assertQuizActive } from '../quizzes/guards.js';
 import { driveRuntimeSecrets } from '../drive/runtime.js';
@@ -21,15 +22,16 @@ import { QuizEditorError } from './errors.js';
 import {
   applyKnownSlideUpdate,
   assertRevision,
+  changedSlides,
   createSlideData,
-  duplicateSlideData,
   isQuestionKind,
   isRoundKind,
   questionTypeForKind,
   quizCreationIdentity,
   quizDuplicationIdentity,
   quizRevision,
-  sortedSlides,
+  slideRoundId,
+  assertSlideOrder,
   moveSlidesBefore,
   mergeStoredResultTemplates,
   validateExistingRoundHeaderTarget,
@@ -53,28 +55,26 @@ import {
   validateQuizMetadata,
 } from './validation.js';
 
-if (getApps().length === 0) initializeApp();
-
 const db = getFirestore();
 const callableOptions = { region: 'europe-west1', cors: true } as const;
 const maximumSlideCount = 400;
 const maximumQuizWriteCount = 475;
 
-interface AdminActor {
-  readonly uid: string;
-  readonly role: 'admin';
-}
+type AdminActor = ReturnType<typeof accessActor>;
 
 interface QuizState {
-  readonly quizId: string;
   readonly quizRef: FirebaseFirestore.DocumentReference;
   readonly quiz: Record<string, unknown>;
   readonly revision: number;
   readonly slides: readonly StoredEditorSlide[];
 }
 
-export function authorizeEditorAdmin(auth: CallableRequest<unknown>['auth']): AdminActor {
-  return accessActor(auth);
+type SlideWriteState = Pick<QuizState, 'quizRef' | 'revision' | 'slides'>;
+interface QuizWriteOptions {
+  precondition?: FirebaseFirestore.Precondition;
+  editedQuestion?: string | null;
+  rearranged?: boolean;
+  rename?: { id: string; title: string };
 }
 
 function snapshotData(snapshot: DocumentSnapshot, location: string): Record<string, unknown> {
@@ -91,40 +91,40 @@ function requiredStoredCount(quiz: Record<string, unknown>, field: string): numb
   return value as number;
 }
 
+// Enough to validate order, regenerate the agenda and repair even unrelated derived questions.
+const structureFields = [
+  'position', 'kind', 'isQuestion', 'roundId', 'roundTitle', 'title', 'text', 'hidden', 'customRoundHeading',
+  'automaticAgenda', 'generatedAgendaSlide', 'questionNumber', 'questionCount', 'design', 'options', 'media',
+  'presentation', 'correctAnswer', 'moderatorNote', 'authoringStatus', 'answerMode',
+];
+
 async function loadQuizState(
-  transaction: Transaction,
-  quizId: string,
-  revision: number,
+  transaction: Transaction, quizId: string, revision: number, read: AccessRead, fields?: string[],
 ): Promise<QuizState> {
   const quizRef = db.collection('quizzes').doc(quizId);
-  const quizSnapshot = await transaction.get(quizRef);
-  if (!quizSnapshot.exists) throw new QuizEditorError('not-found', 'Quiz was not found.');
-  const quiz = snapshotData(quizSnapshot, 'Quiz');
-  const currentRevision = assertRevision(quiz, revision);
-  const slideSnapshot = await transaction.get(quizRef.collection('slides').orderBy('position').limit(maximumSlideCount + 1));
-  const slides = sortedSlides(slideSnapshot.docs.map((document) => ({
-    id: document.id,
-    data: snapshotData(document, 'Quiz slide'),
-  })));
-  if (slides.length !== requiredStoredCount(quiz, 'slideCount')) {
+  const root = await read(quizRef);
+  if (!root.exists) throw new QuizEditorError('not-found', 'Quiz was not found.');
+  const quiz = snapshotData(root, 'Quiz');
+  assertRevision(quiz, revision);
+  const stream = quizRef.collection('slides').orderBy('position').limit(maximumSlideCount + 1);
+  const { docs } = await transaction.get(fields ? stream.select(...fields) : stream);
+  if (docs.length !== requiredStoredCount(quiz, 'slideCount')) {
     throw new QuizEditorError('failed-precondition', 'Quiz slideCount does not match its ordered slides.');
   }
-  if (slides.length > maximumSlideCount) {
-    throw new QuizEditorError('failed-precondition', 'Quiz is too large for one safe editor transaction.');
-  }
-  return { quizId, quizRef, quiz, revision: currentRevision, slides };
+  if (docs.length > maximumSlideCount) throw new QuizEditorError('failed-precondition', 'Quiz is too large for one safe editor transaction.');
+  const slides = docs.map(doc => ({ id: doc.id, data: snapshotData(doc, 'Quiz slide') }));
+  assertSlideOrder(slides);
+  return { quizRef, quiz, revision, slides };
+}
+
+function editQuiz<T>(quizId: string, revision: number, edit: (tx: Transaction, state: QuizState) => T | Promise<T>, fields?: string[]) {
+  return runAccessTransaction(db, async (tx, read) => edit(tx, await loadQuizState(tx, quizId, revision, read, fields)));
 }
 
 function storedKind(slide: StoredEditorSlide): EditorSlideKind {
   const value = slide.data.kind;
   if (typeof value !== 'string') throw new QuizEditorError('failed-precondition', 'Quiz slide kind is malformed.');
   return value as EditorSlideKind;
-}
-
-function slideRoundId(slide: StoredEditorSlide): string | undefined {
-  return typeof slide.data.roundId === 'string' && slide.data.roundId.length > 0
-    ? slide.data.roundId
-    : undefined;
 }
 
 function isAutomaticScreen(slide: StoredEditorSlide): boolean {
@@ -137,13 +137,25 @@ function isStoredRoundHeader(slide: StoredEditorSlide): boolean {
     || (slideRoundId(slide) !== undefined && storedKind(slide) === 'intro' && slide.data.isQuestion !== true);
 }
 
-function stateCounts(slides: readonly StoredEditorSlide[]) {
-  const roundIds = new Set(slides.map(slideRoundId).filter((value): value is string => value !== undefined));
-  return {
-    slideCount: slides.length,
-    questionCount: slides.filter((slide) => slide.data.isQuestion === true).length,
-    roundCount: roundIds.size,
-  };
+function requireSlide(slides: readonly StoredEditorSlide[], id: string, kind: 'slide' | 'question' = 'slide') {
+  const index = slides.findIndex(slide => slide.id === id);
+  const slide = slides[index];
+  if (!slide || (kind === 'question' && slide.data.isQuestion !== true)) {
+    throw new QuizEditorError('not-found', `Quiz ${kind} was not found.`);
+  }
+  return { index, slide };
+}
+
+function requireRound(slides: readonly StoredEditorSlide[], roundId: string, message = 'Quiz round was not found.') {
+  const members = slides.filter(slide => slideRoundId(slide) === roundId);
+  if (!members.length) throw new QuizEditorError('not-found', message);
+  return members;
+}
+
+const questionsOf = (slides: readonly StoredEditorSlide[]) => slides.filter(slide => slide.data.isQuestion === true);
+
+function stateCounts(slides: readonly StoredEditorSlide[], roundCount = slidesByRound(slides).size) {
+  return { slideCount: slides.length, questionCount: questionsOf(slides).length, roundCount };
 }
 
 function currentQuizResponse(quizId: string, quiz: Record<string, unknown>): EditorQuizMutationResponse {
@@ -156,22 +168,18 @@ function currentQuizResponse(quizId: string, quiz: Record<string, unknown>): Edi
   };
 }
 
-function publicResponse(
-  state: QuizState,
-  slides: readonly StoredEditorSlide[],
-  selectedSlideId?: string,
+function updateQuizDetails(
+  transaction: Transaction, state: QuizState, actor: AdminActor, changes: Record<string, unknown>, selectedSlideId?: string,
 ): EditorQuizMutationResponse {
-  return {
-    quizId: state.quizId,
-    revision: state.revision + 1,
-    ...stateCounts(slides),
-    ...(selectedSlideId === undefined ? {} : { selectedSlideId }),
-  };
+  const revision = state.revision + 1;
+  transaction.update(state.quizRef, { ...changes, revision, updatedAt: Timestamp.now(), updatedBy: actor.uid });
+  return { quizId: state.quizRef.id, revision, ...stateCounts(state.slides), ...(selectedSlideId === undefined ? {} : { selectedSlideId }) };
 }
 
 function insertNativeRound(state: QuizState, index: number, roundId: string, title: string, content?: StoredEditorSlide) {
   const screens = state.quizRef.collection('slides');
-  const basic = { title, text: '', moderatorNote: '', options: [], media: [], correctAnswer: '', presentation: {}, roundId, isQuestion: false };
+  const empty = { text: '', moderatorNote: '', options: [], media: [], correctAnswer: '', presentation: {}, isQuestion: false };
+  const basic = { ...empty, title, roundId };
   const header = { id: screens.doc().id, data: { ...basic, kind: 'round' } };
   const members: StoredEditorSlide[] = [header];
   if (content) members.push(content);
@@ -180,179 +188,188 @@ function insertNativeRound(state: QuizState, index: number, roundId: string, tit
   if (!stream.some(slide => slide.data.kind === 'agenda')) {
     const firstContent = stream.findIndex(slide => slide.data.kind !== 'intro');
     stream.splice(firstContent, 0, { id: screens.doc().id, data: {
-      kind: 'agenda', title: 'Harmonogram', text: '', moderatorNote: '', options: [], correctAnswer: '', media: [],
-      presentation: {}, isQuestion: false, automaticAgenda: true, generatedAgendaSlide: true,
+      ...empty, kind: 'agenda', title: 'Harmonogram', automaticAgenda: true, generatedAgendaSlide: true,
     } });
   }
   if (stream.length > maximumSlideCount) throw new QuizEditorError('failed-precondition', 'Quiz slide limit reached.');
-  return { slides: orderedWithPositions(stream), headerId: header.id };
+  return { slides: stream, headerId: header.id };
 }
 
-function storedRoundName(members: readonly StoredEditorSlide[]): string | undefined {
+function storedRoundDetails(members: readonly StoredEditorSlide[]) {
   const header = members.find(slide => isRoundKind(storedKind(slide))) ?? members.find(isStoredRoundHeader);
   const heading = typeof header?.data.title === 'string' ? header.data.title : undefined;
-  if (heading?.trim() && header?.data.customRoundHeading !== true) return heading;
-  if (typeof header?.data.roundTitle === 'string' && header.data.roundTitle.trim()) return header.data.roundTitle;
-  return members.map(slide => slide.data.roundTitle).find((name): name is string => typeof name === 'string' && !!name.trim()) ?? heading;
+  if (heading?.trim() && header?.data.customRoundHeading !== true) return { header, title: heading };
+  const hasTitle = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
+  const title = header?.data.roundTitle;
+  return { header, title: hasTitle(title) ? title : members.map(slide => slide.data.roundTitle).find(hasTitle) ?? heading };
 }
 
-function orderedWithPositions(slides: readonly StoredEditorSlide[]): readonly StoredEditorSlide[] {
-  const positioned: StoredEditorSlide[] = slides.map((slide, index) => ({
-    id: slide.id,
-    data: { ...slide.data, position: index + 1 },
-  }));
-  const groups = new Map<string, typeof positioned>();
-  for (const slide of positioned) {
-    const roundId = slideRoundId(slide);
-    if (roundId === undefined) continue;
-    const group = groups.get(roundId) ?? [];
-    group.push(slide);
-    groups.set(roundId, group);
-  }
-  for (const group of groups.values()) {
-    const questions = group.filter((slide) => slide.data.isQuestion === true);
-    const roundTitle = storedRoundName(group);
-    group.forEach((slide) => {
-      if (roundTitle !== undefined) slide.data.roundTitle = roundTitle;
-      const questionIndex = questions.findIndex((question) => question.id === slide.id);
-      if (questionIndex >= 0) {
-        slide.data.questionNumber = questionIndex + 1;
-        slide.data.questionCount = questions.length;
-      } else {
-        delete slide.data.questionNumber;
-        delete slide.data.questionCount;
-      }
-    });
-  }
-  return positioned;
-}
-
-function derivedPresentation(data: Record<string, unknown>): Record<string, unknown> {
-  return isObject(data.presentation) ? data.presentation : {};
-}
-
-function writeDerivedState(
-  transaction: Transaction,
-  state: Pick<QuizState, 'quizRef' | 'slides'>,
-  slides: readonly StoredEditorSlide[],
-): void {
-  const storedRoundIds = new Set(state.slides.map(slideRoundId).filter((value): value is string => value !== undefined));
+function slidesByRound(slides: readonly StoredEditorSlide[]) {
   const groups = new Map<string, StoredEditorSlide[]>();
   for (const slide of slides) {
     const roundId = slideRoundId(slide);
     if (roundId === undefined) continue;
-    const group = groups.get(roundId) ?? [];
-    group.push(slide);
-    groups.set(roundId, group);
+    const group = groups.get(roundId);
+    if (group) group.push(slide);
+    else groups.set(roundId, [slide]);
   }
+  return groups;
+}
 
-  let roundPosition = 0;
-  for (const [roundId, group] of groups) {
-    roundPosition += 1;
-    const header = group.find((slide) => isRoundKind(storedKind(slide))) ?? group.find((slide) => storedKind(slide) === 'intro' && slide.data.isQuestion !== true);
-    const questions = group.filter((slide) => slide.data.isQuestion === true);
-    const inferredType = questions.length > 0 && questions.every((slide) => ['audio', 'music'].includes(String(slide.data.kind)))
-      ? 'audio'
-      : questions.length > 0 && questions.every((slide) => ['image', 'picture', 'photo'].includes(String(slide.data.kind))) ? 'picture' : 'classic';
-    transaction.set(state.quizRef.collection('rounds').doc(roundId), {
+function prepareSlides(slides: readonly StoredEditorSlide[], rename?: QuizWriteOptions['rename']) {
+  const positioned = slides.map(({ id, data }, index): StoredEditorSlide => ({ id, data: { ...data, position: index + 1 } }));
+  const rounds = [...slidesByRound(positioned)].map(([roundId, group]) => {
+    const questions = questionsOf(group);
+    const { header, title } = storedRoundDetails(group);
+    const renamed = rename?.id === roundId;
+    const roundTitle = renamed ? rename.title : title;
+    let number = 0;
+    for (const slide of group) {
+      const { data } = slide;
+      if (roundTitle !== undefined) data.roundTitle = roundTitle;
+      if (renamed && (isStoredRoundHeader(slide) || storedKind(slide) === 'recap')) {
+        if (data.customRoundHeading === true || (data.title && data.title !== title)) data.customRoundHeading = true;
+        else data.title = roundTitle;
+      }
+      if (data.isQuestion === true) {
+        data.questionNumber = ++number;
+        data.questionCount = questions.length;
+      } else {
+        delete data.questionNumber;
+        delete data.questionCount;
+      }
+    }
+    return { roundId, group, questions, header, renamed };
+  });
+  return { slides: positioned, rounds, counts: stateCounts(positioned, rounds.length) };
+}
+
+function inferRoundType(questions: readonly StoredEditorSlide[]) {
+  if (questions.length && questions.every(slide => ['audio', 'music'].includes(String(slide.data.kind)))) return 'audio';
+  if (questions.length && questions.every(slide => ['image', 'picture', 'photo'].includes(String(slide.data.kind)))) return 'picture';
+  return 'classic';
+}
+
+const presentationFields = ['videoStart', 'videoEnd', 'audioTrigger', 'backgroundOverlay', 'answerOverlay', 'sourceQuestionNumber'];
+
+async function writeDerivedState(
+  transaction: Transaction, state: SlideWriteState, { rounds, slides }: ReturnType<typeof prepareSlides>,
+  { editedQuestion, rename, rearranged }: QuizWriteOptions,
+) {
+  const remove = FieldValue.delete();
+  const writes = new Map<FirebaseFirestore.DocumentReference, Record<string, unknown>>();
+  const reads: FirebaseFirestore.DocumentReference[] = [];
+  const storedRounds = slidesByRound(state.slides);
+  for (const [index, { roundId, group, questions, header, renamed }] of rounds.entries()) {
+    const roundPosition = index + 1;
+    const existing = storedRounds.get(roundId);
+    const round = state.quizRef.collection('rounds').doc(roundId);
+    const original = editedQuestion || rename || rearranged ? existing : undefined;
+    if (original?.length === group.length && original[0]?.data.position === group[0]?.data.position) reads.push(round);
+    writes.set(round, {
       position: roundPosition,
-      ...(storedRoundIds.has(roundId) ? {} : { type: inferredType }),
+      ...(existing ? {} : { type: inferRoundType(questions) }),
       slideCount: group.length,
       questionCount: questions.length,
-      design: isObject(header?.data.design) ? normalizeSlideDesign(header.data.design) : FieldValue.delete(),
+      design: isObject(header?.data.design) ? normalizeSlideDesign(header.data.design) : remove,
       sourceSlideStart: group[0]?.data.position,
       sourceSlideEnd: group[group.length - 1]?.data.position,
-      ...(header === undefined && storedRoundIds.has(roundId) ? {} : {
+      ...(header === undefined && existing && !renamed ? {} : {
         title: header?.data.roundTitle ?? header?.data.title ?? group[0]?.data.roundTitle ?? `${roundPosition}. kolo`,
       }),
-    }, { merge: true });
+    });
 
+    // A transfer can change the number within a round without moving the slide in the quiz.
+    const previous = original ? questionsOf(original) : [];
     questions.forEach((slide, index) => {
-      const kind = storedKind(slide);
-      const presentation = derivedPresentation(slide.data);
-      const presentationField = (field: string): unknown => (
-        Object.hasOwn(presentation, field) ? presentation[field] : FieldValue.delete()
-      );
-      const correctAnswer = Object.hasOwn(slide.data, 'correctAnswer')
-        ? slide.data.correctAnswer
-        : FieldValue.delete();
-      const moderatorNote = Object.hasOwn(slide.data, 'moderatorNote')
-        ? slide.data.moderatorNote
-        : FieldValue.delete();
-      transaction.set(state.quizRef.collection('rounds').doc(roundId).collection('questions').doc(slide.id), {
+      const presentation = isObject(slide.data.presentation) ? slide.data.presentation : {};
+      const field = (key: string, source = presentation) => Object.hasOwn(source, key) ? source[key] : remove;
+      const ref = round.collection('questions').doc(slide.id);
+      const prior = previous[index];
+      if (prior?.id === slide.id && prior.data.position === slide.data.position && slide.id !== editedQuestion) reads.push(ref);
+      writes.set(ref, {
         position: index + 1,
         prompt: typeof slide.data.text === 'string' && slide.data.text.length > 0
           ? slide.data.text
           : typeof slide.data.title === 'string' ? slide.data.title : '',
-        type: questionTypeForKind(kind),
+        type: questionTypeForKind(storedKind(slide)),
         sourceSlideId: slide.id,
         sourceSlidePosition: slide.data.position,
         options: Array.isArray(slide.data.options) ? slide.data.options : [],
         media: Array.isArray(slide.data.media) ? slide.data.media : [],
-        videoStart: presentationField('videoStart'),
-        videoEnd: presentationField('videoEnd'),
-        audioTrigger: presentationField('audioTrigger'),
-        backgroundOverlay: presentationField('backgroundOverlay'),
-        answerOverlay: presentationField('answerOverlay'),
-        sourceQuestionNumber: presentationField('sourceQuestionNumber'),
-        correctAnswer,
+        ...Object.fromEntries(presentationFields.map(key => [key, field(key)])),
+        correctAnswer: field('correctAnswer', slide.data),
         ...(slide.data.authoringStatus === undefined ? {} : { authoringStatus: slide.data.authoringStatus }),
         ...(slide.data.answerMode === undefined ? {} : { answerMode: slide.data.answerMode }),
-        moderatorNote,
-      }, { merge: true });
+        moderatorNote: field('moderatorNote', slide.data),
+      });
     });
   }
-}
-
-function writeSlideDocuments(
-  transaction: Transaction,
-  state: Pick<QuizState, 'quizRef' | 'revision' | 'slides'>,
-  slides: readonly StoredEditorSlide[],
-) {
-  if (slides.some(slide => slide.data.automaticAgenda === true)) {
-    const mapped = slides.map(slide => mapEditorSlide(slide.id, slide.data));
-    const model = buildSemanticQuizModel({ id: state.quizRef.id, title: '', description: '', revision: state.revision, slideCount: slides.length, roundCount: 0, questionCount: 0, slides: mapped });
-    slides = slides.map(slide => slide.data.automaticAgenda === true ? { ...slide, data: { ...slide.data, options: generatedAgendaOptions(model.rounds, mapped) } } : slide);
-  }
-  const derivedRoundIds = new Set(slides.map(slideRoundId).filter((value): value is string => value !== undefined));
-  const derivedQuestions = slides.filter((slide) => slide.data.isQuestion === true && slideRoundId(slide) !== undefined).length;
-  const estimatedWrites = slides.length + derivedQuestions + derivedRoundIds.size + 3;
-  if (estimatedWrites > maximumQuizWriteCount) {
+  if (slides.length + writes.size + 3 > maximumQuizWriteCount) {
     throw new QuizEditorError('failed-precondition', 'Quiz is too large for one safe editor transaction.');
   }
-  for (const slide of slides) {
-    transaction.set(state.quizRef.collection('slides').doc(slide.id), slide.data);
+  // An unchanged source slide can still have a missing or incomplete derived record.
+  const docs = reads.length ? await transaction.getAll(...reads, {
+    fieldMask: [...new Set([...writes.values()].flatMap(Object.keys))],
+  }) : [];
+  const stored = new Map(docs.map(doc => [doc.ref.path, doc.data()]));
+  for (const [ref, fields] of writes) {
+    const current = stored.get(ref.path);
+    if (current && Object.entries(fields).every(([key, value]) =>
+      value === remove ? !Object.hasOwn(current, key) : isDeepStrictEqual(current[key], value))) continue;
+    transaction.set(ref, fields, { merge: true });
   }
-  writeDerivedState(transaction, state, slides);
 }
 
-function writeQuizState(
-  transaction: Transaction,
-  state: QuizState,
-  slides: readonly StoredEditorSlide[],
-  actor: AdminActor,
-): EditorQuizMutationResponse {
-  writeSlideDocuments(transaction, state, slides);
-  const now = Timestamp.now();
-  const counts = stateCounts(slides);
-  transaction.update(state.quizRef, {
-    ...counts,
-    revision: state.revision + 1,
-    updatedAt: now,
-    updatedBy: actor.uid,
+async function writeSlideDocuments(
+  transaction: Transaction, state: SlideWriteState, prepared: ReturnType<typeof prepareSlides>, options: QuizWriteOptions = {},
+) {
+  const { slides } = prepared;
+  const agendas = slides.filter(slide => slide.data.automaticAgenda === true);
+  if (agendas.length) {
+    const mapped = slides.map(slide => mapEditorSlide(slide.id, slide.data));
+    const model = buildSemanticQuizModel({ id: state.quizRef.id, title: '', description: '', revision: state.revision, slideCount: slides.length, roundCount: 0, questionCount: 0, slides: mapped });
+    const agenda = generatedAgendaOptions(model.rounds, mapped);
+    for (const slide of agendas) slide.data.options = agenda;
+  }
+  await writeDerivedState(transaction, state, prepared, options);
+  // Match by ID before returning indices. Only positioning and question numbering can bypass slideView.
+  const positions = state.slides.length && options.editedQuestion === undefined && currentMembership().permissions.includes('quiz.read')
+    ? new Map(state.slides.map(({ id }, index) => [id, index])) : undefined;
+  for (const { id, data, update } of changedSlides(state.slides, slides)) {
+    if (positions && Object.entries(data).some(([key, value]) =>
+      typeof value !== 'number' || !['position', 'questionNumber', 'questionCount'].includes(key))) positions.delete(id);
+    const ref = state.quizRef.collection('slides').doc(id);
+    if (update) transaction.update(ref, data);
+    else transaction.set(ref, data);
+  }
+  return positions && slides.map(({ id, data }) => {
+    const index = positions.get(id);
+    if (index === undefined || (data.roundId && typeof data.roundTitle !== 'string')) return null;
+    return typeof data.questionNumber === 'number' && typeof data.questionCount === 'number'
+      ? [index, data.questionNumber, data.questionCount] as const : [index] as const;
   });
-  return publicResponse(state, slides);
 }
 
-function deleteOldDerivedQuestion(
-  transaction: Transaction,
-  state: QuizState,
-  slide: StoredEditorSlide,
-): void {
+async function writeQuizState(
+  transaction: Transaction, state: QuizState, slides: readonly StoredEditorSlide[],
+  actor: AdminActor, selectedSlideId: string | undefined, options: QuizWriteOptions = {},
+): Promise<EditorQuizMutationResponse> {
+  const prepared = prepareSlides(slides, options.rename);
+  const slideOrder = await writeSlideDocuments(transaction, state, prepared, options);
+  const summary = { revision: state.revision + 1, ...prepared.counts };
+  transaction.update(state.quizRef, { ...summary, updatedAt: Timestamp.now(), updatedBy: actor.uid }, options.precondition ?? { exists: true });
+  return { quizId: state.quizRef.id, ...summary, selectedSlideId, ...(slideOrder ? { slideOrder } : {}) };
+}
+
+function removeFromRound(
+  transaction: Transaction, state: QuizState, slide: StoredEditorSlide, remaining?: readonly StoredEditorSlide[],
+) {
   const roundId = slideRoundId(slide);
-  if (roundId !== undefined && slide.data.isQuestion === true) {
-    transaction.delete(state.quizRef.collection('rounds').doc(roundId).collection('questions').doc(slide.id));
-  }
+  if (!roundId) return;
+  const round = state.quizRef.collection('rounds').doc(roundId);
+  if (slide.data.isQuestion === true) transaction.delete(round.collection('questions').doc(slide.id));
+  if (remaining && !remaining.some(item => slideRoundId(item) === roundId)) transaction.delete(round);
 }
 
 function mapError(error: unknown): never {
@@ -363,7 +380,7 @@ function mapError(error: unknown): never {
 
 export const createQuiz = securedOnCall('createQuiz', callableOptions, async (request): Promise<EditorQuizMutationResponse> => {
   try {
-    const actor = authorizeEditorAdmin(request.auth);
+    const actor = accessActor(request.auth);
     const creation = requestedQuizCreation(request.data);
     const identity = quizCreationIdentity(actor.uid, creation.requestId, creation.title);
     const quizRef = db.collection('quizzes').doc(identity.quizId);
@@ -379,32 +396,32 @@ export const createQuiz = securedOnCall('createQuiz', callableOptions, async (re
       }
       const now = Timestamp.now();
       grantCreatedResource(transaction, 'quiz', identity.quizId);
-      const slides = orderedWithPositions(starterSlides(creation.title));
-      const counts = stateCounts(slides);
+      const prepared = prepareSlides(starterSlides(creation.title));
       transaction.create(quizRef, {
         schemaVersion: 1,
         title: creation.title,
         description: '',
         status: 'draft',
         revision: 0,
-        ...counts,
+        ...prepared.counts,
         creationFingerprint: identity.fingerprint,
         createdAt: now,
         updatedAt: now,
         createdBy: actor.uid,
         updatedBy: actor.uid,
       });
-      writeSlideDocuments(transaction, { quizRef, revision: 0, slides: [] }, slides);
-      return { quizId: identity.quizId, revision: 0, ...counts };
+      await writeSlideDocuments(transaction, { quizRef, revision: 0, slides: [] }, prepared);
+      return { quizId: identity.quizId, revision: 0, ...prepared.counts };
     });
   } catch (error) {
     return mapError(error);
   }
 });
 
-async function readQuizCopyContent(transaction: Transaction, quizId: string, revision: number, targetId: string, actorUid: string) {
-  const source = await loadQuizState(transaction, quizId, revision);
-  const counts = stateCounts(source.slides);
+async function readQuizCopyContent(transaction: Transaction, read: AccessRead, quizId: string, revision: number, targetId: string, actorUid: string) {
+  const source = await loadQuizState(transaction, quizId, revision, read);
+  const groups = slidesByRound(source.slides);
+  const counts = stateCounts(source.slides, groups.size);
   if (typeof source.quiz.description !== 'string' || counts.roundCount !== requiredStoredCount(source.quiz, 'roundCount')
     || counts.questionCount !== requiredStoredCount(source.quiz, 'questionCount')) {
     throw new QuizEditorError('failed-precondition', 'Quiz content does not match its stored metadata.');
@@ -418,39 +435,28 @@ async function readQuizCopyContent(transaction: Transaction, quizId: string, rev
 
   // Child IDs are local to the new root, so references between slides and
   // their derived round/question records continue to point into the copy.
-  const roundIds = new Set(roundSnapshot.docs.map(round => round.id));
-  const questionIds = new Map<string, Set<string>>();
-  for (const slide of source.slides) {
-    const roundId = slideRoundId(slide);
-    if (roundId === undefined) continue;
-    if (!roundIds.has(roundId)) throw new QuizEditorError('failed-precondition', 'Quiz slide does not match a stored round.');
-    if (slide.data.isQuestion !== true) continue;
-    const group = questionIds.get(roundId) ?? new Set<string>();
-    group.add(slide.id);
-    questionIds.set(roundId, group);
+  if (roundSnapshot.docs.some(round => !groups.has(round.id))) {
+    throw new QuizEditorError('failed-precondition', 'Quiz slide does not match a stored round.');
   }
-  const linkedQuestionCount = [...questionIds.values()].reduce((total, group) => total + group.size, 0);
+  const assetIds = new Set<string>();
+  const rebind = (data: Record<string, unknown>) => rebindQuizCopyMedia(data, quizId, targetId, assetIds);
   const rounds = await Promise.all(roundSnapshot.docs.map(async (round) => {
     const data = snapshotData(round, 'Quiz round');
-    const knownQuestions = questionIds.get(round.id);
-    const count = knownQuestions?.size ?? 0;
-    const questions = await transaction.get(round.ref.collection('questions').limit(count + 1));
-    if (questions.size !== count || questions.docs.some(question => !knownQuestions?.has(question.id))) {
+    const knownQuestions = new Set(questionsOf(groups.get(round.id)!).map(slide => slide.id));
+    const questions = await transaction.get(round.ref.collection('questions').limit(knownQuestions.size + 1));
+    if (questions.size !== knownQuestions.size || questions.docs.some(question => !knownQuestions.has(question.id))) {
       throw new QuizEditorError('failed-precondition', 'Quiz round questions do not match its stored slides.');
     }
     return {
-      id: round.id, data,
-      questions: questions.docs.map(question => ({ id: question.id, data: snapshotData(question, 'Quiz question') })),
+      id: round.id, data: rebind(data),
+      questions: questions.docs.map(question => ({ id: question.id, data: rebind(snapshotData(question, 'Quiz question')) })),
     };
   }));
-  const assetIds = new Set<string>();
-  const rebind = (data: Record<string, unknown>) => rebindQuizCopyMedia(data, quizId, targetId, assetIds);
   const content = {
-    metadata: rebind(metadata),
+    metadata: rebind(metadata), rounds,
     slides: source.slides.map(slide => ({ id: slide.id, data: rebind(slide.data) })),
-    rounds: rounds.map(round => ({ id: round.id, data: rebind(round.data),
-      questions: round.questions.map(question => ({ id: question.id, data: rebind(question.data) })) })),
   };
+  const linkedQuestionCount = rounds.reduce((sum, round) => sum + round.questions.length, 0);
   if (counts.slideCount + counts.roundCount + linkedQuestionCount + assetIds.size + 4 > maximumQuizWriteCount) {
     throw new HttpsError('resource-exhausted', 'Kvíz je příliš velký pro vytvoření jedné úplné kopie.');
   }
@@ -521,7 +527,7 @@ export const createDuplicateQuizCallable = (materialize = materializeQuizCopyAss
   'duplicateQuiz', duplicateQuizOptions, async (request): Promise<EditorQuizMutationResponse> => {
   request.rawRequest.res?.setHeader('Cache-Control', 'no-store');
   try {
-    const actor = authorizeEditorAdmin(request.auth);
+    const actor = accessActor(request.auth);
     const input = requestedQuizDuplication(request.data);
     const identity = quizDuplicationIdentity(actor.uid, input.requestId, input.quizId, input.expectedRevision, input.title);
     const target = db.collection('quizzes').doc(identity.quizId);
@@ -550,11 +556,11 @@ export const createDuplicateQuizCallable = (materialize = materializeQuizCopyAss
       return stored;
     }
 
-    const plan = await runAccessTransaction(db, async transaction => {
+    const plan = await runAccessTransaction(db, async (transaction, read) => {
       const existing = await existingCopy(transaction);
       if (existing) return { result: existing };
       const stored = await readAttempt(transaction);
-      const content = await readQuizCopyContent(transaction, input.quizId, input.expectedRevision, target.id, actor.uid);
+      const content = await readQuizCopyContent(transaction, read, input.quizId, input.expectedRevision, target.id, actor.uid);
       if (stored && stored.mediaFingerprint !== content.mediaFingerprint) {
         throw new QuizEditorError('aborted', 'Source media changed during quiz duplication.');
       }
@@ -611,12 +617,12 @@ export const createDuplicateQuizCallable = (materialize = materializeQuizCopyAss
     }
 
     await freshIdentity(request.auth);
-    return await runAccessTransaction(db, async transaction => {
+    return await runAccessTransaction(db, async (transaction, read) => {
       const existing = await existingCopy(transaction);
       if (existing) return existing;
       const stored = await readAttempt(transaction);
       await authorize(request.auth, ['quiz.media.upload'], sourceScope, transaction);
-      const current = await readQuizCopyContent(transaction, input.quizId, input.expectedRevision, target.id, actor.uid);
+      const current = await readQuizCopyContent(transaction, read, input.quizId, input.expectedRevision, target.id, actor.uid);
       assertQuizCopyDriveAuthority(current.driveConnection);
       if (!stored || stored.mediaFingerprint !== prepared.mediaFingerprint || current.mediaFingerprint !== prepared.mediaFingerprint
         || !sameQuizCopyConnection(stored.driveConnection, prepared.driveConnection)
@@ -637,530 +643,377 @@ export const createDuplicateQuizCallable = (materialize = materializeQuizCopyAss
 });
 export const duplicateQuiz = createDuplicateQuizCallable();
 
-export const updateQuizMetadata = securedOnCall('updateQuizMetadata', callableOptions, async (request): Promise<EditorQuizMutationResponse> => {
-  try {
-    const actor = authorizeEditorAdmin(request.auth);
-    const quizId = requiredId(request.data, 'quizId');
-    const revision = expectedRevision(request.data);
-    if (!isObject(request.data)) throw new HttpsError('invalid-argument', 'Request data is required.');
-    const metadata = validateQuizMetadata(request.data.quiz);
-    return await runAccessTransaction(db, async (transaction) => {
-      const state = await loadQuizState(transaction, quizId, revision);
-      if (metadata.status !== undefined && state.quiz.status === 'archived') throw new QuizEditorError('failed-precondition', 'Archivovaný kvíz nelze změnou stavu obnovit.');
-      if (metadata.defaultAppearance) {
-        protectPrivateMedia(state.slides, [metadata.defaultAppearance]);
-        if (!currentMembership().permissions.includes('quiz.media.attach') && metadata.defaultAppearance.backgroundImage !== (state.quiz.defaultAppearance as { backgroundImage?: string } | undefined)?.backgroundImage) throw new HttpsError('permission-denied', 'Změna pozadí vyžaduje připojování médií.');
-        await assertQuizAssets(transaction, db, quizId, [metadata.defaultAppearance]);
-      }
-      const designs = [metadata.defaultDesign, metadata.resultTemplates?.interim?.design, metadata.resultTemplates?.final?.design, ...(metadata.printTemplate?.logoImage === undefined ? [] : [{ logoImage: metadata.printTemplate.logoImage }])].filter(value => value !== undefined);
-      protectPrivateMedia(state.slides, designs.map(design => ({ design })));
-      if (!currentMembership().permissions.includes('quiz.media.attach')) {
-        if (metadata.printTemplate !== undefined && (metadata.printTemplate.logoImage ?? '') !== ((state.quiz.printTemplate as { logoImage?: unknown } | undefined)?.logoImage ?? '')) throw new HttpsError('permission-denied', 'Změna loga vyžaduje připojování médií.');
-        const previous = [state.quiz.defaultDesign, (state.quiz.resultTemplates as { interim?: { design?: unknown } } | undefined)?.interim?.design, (state.quiz.resultTemplates as { final?: { design?: unknown } } | undefined)?.final?.design];
-        const next = [metadata.defaultDesign, metadata.resultTemplates?.interim?.design, metadata.resultTemplates?.final?.design];
-        next.forEach((design, index) => {
-          if (index === 0 ? metadata.defaultDesign === undefined : metadata.resultTemplates === undefined) return;
-          for (const field of ['backgroundImage', 'logoImage'] as const) if ((design?.[field] ?? '') !== ((previous[index] as Record<string, unknown> | undefined)?.[field] ?? '')) throw new HttpsError('permission-denied', 'Změna obrázku vyžaduje připojování médií.');
-        });
-      }
-      await assertQuizAssets(transaction, db, quizId, designs.map(design => ({ design })));
-      transaction.update(state.quizRef, {
-        ...metadata,
-        ...(metadata.printTemplate === undefined ? {} : { printTemplate: mergeStoredPrintTemplate(state.quiz.printTemplate, metadata.printTemplate) }),
-        ...(metadata.defaultDesign === undefined ? {} : { defaultDesign: mergeStoredDesign(state.quiz.defaultDesign, metadata.defaultDesign) }),
-        ...(metadata.resultTemplates === undefined ? {} : { resultTemplates: mergeStoredResultTemplates(state.quiz.resultTemplates, metadata.resultTemplates) }),
-        revision: state.revision + 1,
-        updatedAt: Timestamp.now(),
-        updatedBy: actor.uid,
-      });
-      return publicResponse(state, state.slides);
-    });
-  } catch (error) {
-    return mapError(error);
-  }
-});
-
-export const updateQuizSlide = securedOnCall('updateQuizSlide', callableOptions, async (request): Promise<EditorQuizMutationResponse> => {
-  try {
-    const actor = authorizeEditorAdmin(request.auth);
-    const quizId = requiredId(request.data, 'quizId');
-    const slideId = requiredId(request.data, 'slideId');
-    const revision = expectedRevision(request.data);
-    const input = requestedSlide(request.data);
-    return await runAccessTransaction(db, async (transaction) => {
-      const state = await loadQuizState(transaction, quizId, revision);
-      await assertQuizAssets(transaction, db, quizId, [input as unknown as Record<string, unknown>]);
-      protectPrivateMedia(state.slides, [input as unknown as Record<string, unknown>]);
-      const current = state.slides.find((slide) => slide.id === slideId);
-      if (current === undefined) throw new QuizEditorError('not-found', 'Quiz slide was not found.');
-      const protectedInput = protectSlideFields(current.data, input);
-      const currentKind = storedKind(current);
-      if (isAutomaticScreen(current) && currentKind !== input.kind) throw new QuizEditorError('invalid-argument', 'Automatic slides must keep their type.');
-      const currentIsRound = isRoundKind(currentKind);
-      if (currentIsRound !== isRoundKind(input.kind)) {
-        throw new QuizEditorError('invalid-argument', 'Round headers cannot be converted to another slide type.');
-      }
-      if (input.kind !== 'legacy' && (currentKind === 'thank-you') !== (input.kind === 'thank-you')) {
-        throw new QuizEditorError('invalid-argument', 'A thank-you slide cannot be converted to or from another slide type.');
-      }
-      const updated = orderedWithPositions(state.slides.map((slide) => {
-        if (slide.id !== slideId) return slide;
-        const data = preserveHiddenFields(slide.data, applyKnownSlideUpdate(slide.data, protectedInput));
-        if (slideRoundId(slide) !== undefined && (isStoredRoundHeader(slide) || storedKind(slide) === 'recap') && data.title !== slide.data.title) {
-          const name = storedRoundName(state.slides.filter(member => slideRoundId(member) === slideRoundId(slide)));
-          if (name !== undefined) {
-            data.roundTitle = name;
-            data.customRoundHeading = data.title !== name;
-          }
-        }
-        if (slideRoundId(slide) === undefined && data.isQuestion === true) {
-          data.roundId = state.quizRef.collection('rounds').doc().id;
-        }
-        return { id: slide.id, data };
-      }));
-      if (current.data.isQuestion === true && !updated.find((slide) => slide.id === slideId)?.data.isQuestion) {
-        if (!currentMembership().permissions.includes('quiz.delete')) throw new HttpsError('permission-denied', 'Odstranění otázky vyžaduje právo mazat.');
-        deleteOldDerivedQuestion(transaction, state, current);
-      }
-      const result = writeQuizState(transaction, state, updated, actor);
-      return { ...result, selectedSlideId: slideId };
-    });
-  } catch (error) {
-    return mapError(error);
-  }
-});
-
-export const repairQuizPreflightIssue = securedOnCall('repairQuizPreflightIssue', callableOptions, async (request): Promise<EditorQuizMutationResponse> => {
-  try {
-    const actor = authorizeEditorAdmin(request.auth);
-    const quizId = requiredId(request.data, 'quizId');
-    const slideId = requiredId(request.data, 'slideId');
-    const revision = expectedRevision(request.data);
-    const repair = requestedPreflightRepair(request.data);
-    return await runAccessTransaction(db, async (transaction) => {
-      const state = await loadQuizState(transaction, quizId, revision);
-      const current = state.slides.find((slide) => slide.id === slideId);
-      if (current === undefined) throw new QuizEditorError('not-found', 'Quiz slide was not found.');
-      const applied = applyPreflightRepair(current, repair);
-      transaction.set(state.quizRef.collection('slides').doc(slideId), applied.slide.data);
-      const roundId = slideRoundId(current);
-      if (applied.kind === 'choice-answer' && roundId !== undefined && applied.privateCorrectAnswer !== undefined) {
-        transaction.set(
-          state.quizRef.collection('rounds').doc(roundId).collection('questions').doc(slideId),
-          { correctAnswer: applied.privateCorrectAnswer },
-          { merge: true },
-        );
-      }
-      transaction.update(state.quizRef, {
-        revision: state.revision + 1,
-        updatedAt: Timestamp.now(),
-        updatedBy: actor.uid,
-      });
-      return { ...publicResponse(state, state.slides, slideId) };
-    });
-  } catch (error) {
-    return mapError(error);
-  }
-});
-
-export const createQuizSlide = securedOnCall('createQuizSlide', callableOptions, async (request): Promise<EditorQuizMutationResponse> => {
-  try {
-    const actor = authorizeEditorAdmin(request.auth);
-    const quizId = requiredId(request.data, 'quizId');
-    const revision = expectedRevision(request.data);
-    const position = requestedPosition(request.data);
-    const input = requestedSlide(request.data);
-    if (!isObject(request.data)) throw new HttpsError('invalid-argument', 'Request data is required.');
-    const globalSection = request.data.scope === 'quiz';
-    const firstRound = request.data.scope === 'first-round';
-    const thankYou = input.kind === 'thank-you';
-    if ((request.data.scope !== undefined && !globalSection && !firstRound) || (thankYou && !globalSection)
-      || (globalSection && !['intro', 'agenda', 'rules', 'thank-you', 'end', 'title', 'info'].includes(input.kind))) {
-      throw new HttpsError('invalid-argument', 'Invalid quiz-level section.');
+function quizMutation(name: string, handler: (payload: Record<string, unknown>, actor: AdminActor, quizId: string, revision: number, auth: AuthIdentity) => Promise<EditorQuizMutationResponse>) {
+  return securedOnCall(name, callableOptions, async request => {
+    try {
+      const payload: unknown = request.data;
+      if (!isObject(payload)) throw new HttpsError('invalid-argument', 'Request data is required.');
+      return await handler(payload, accessActor(request.auth), requiredId(payload, 'quizId'), expectedRevision(payload), request.auth);
+    } catch (error) {
+      return mapError(error);
     }
-    const existingRoundId = request.data.roundId === undefined ? undefined : requiredId(request.data, 'roundId');
-    const roundContent = isQuestionKind(input.kind) || input.kind === 'recap';
-    if (existingRoundId !== undefined && (globalSection || !(isRoundKind(input.kind) || roundContent))) throw new HttpsError('invalid-argument', 'Existing round target requires a question, recap or round introduction.');
-    if (firstRound && (!roundContent || existingRoundId !== undefined)) throw new HttpsError('invalid-argument', 'The first round needs a question or recap.');
-    const quizRef = db.collection('quizzes').doc(quizId);
-    const slideRef = quizRef.collection('slides').doc();
-    return await runAccessTransaction(db, async (transaction) => {
-      protectSlideFields(undefined, input);
-      const state = await loadQuizState(transaction, quizId, revision);
-      protectPrivateMedia(state.slides, [input as unknown as Record<string, unknown>]);
-      await assertQuizAssets(transaction, db, quizId, [input as unknown as Record<string, unknown>]);
-      if (state.slides.length >= maximumSlideCount || position > state.slides.length + 1) {
-        throw new QuizEditorError('invalid-argument', 'Slide position is outside the quiz range.');
+  });
+}
+
+export const updateQuizMetadata = quizMutation('updateQuizMetadata', (payload, actor, quizId, revision) => {
+  const metadata = validateQuizMetadata(payload.quiz);
+  return editQuiz(quizId, revision, async (transaction, state) => {
+    if (metadata.status !== undefined && state.quiz.status === 'archived') throw new QuizEditorError('failed-precondition', 'Archivovaný kvíz nelze změnou stavu obnovit.');
+    const next = [metadata.defaultDesign, metadata.resultTemplates?.interim?.design, metadata.resultTemplates?.final?.design];
+    const logoImage = metadata.printTemplate?.logoImage;
+    const media: Record<string, unknown>[] = next.filter(design => design !== undefined).map(design => ({ design }));
+    if (logoImage !== undefined) media.push({ design: { logoImage } });
+    if (metadata.defaultAppearance) media.push(metadata.defaultAppearance);
+    protectPrivateMedia(state.slides, media);
+    if (!currentMembership().permissions.includes('quiz.media.attach')) {
+      if (metadata.defaultAppearance && metadata.defaultAppearance.backgroundImage !== (state.quiz.defaultAppearance as { backgroundImage?: string } | undefined)?.backgroundImage) throw new HttpsError('permission-denied', 'Změna pozadí vyžaduje připojování médií.');
+      if (metadata.printTemplate !== undefined && (metadata.printTemplate.logoImage ?? '') !== ((state.quiz.printTemplate as { logoImage?: unknown } | undefined)?.logoImage ?? '')) throw new HttpsError('permission-denied', 'Změna loga vyžaduje připojování médií.');
+      const previous = [state.quiz.defaultDesign, (state.quiz.resultTemplates as { interim?: { design?: unknown } } | undefined)?.interim?.design, (state.quiz.resultTemplates as { final?: { design?: unknown } } | undefined)?.final?.design];
+      next.forEach((design, index) => {
+        if (index === 0 ? metadata.defaultDesign === undefined : metadata.resultTemplates === undefined) return;
+        for (const field of ['backgroundImage', 'logoImage'] as const) if ((design?.[field] ?? '') !== ((previous[index] as Record<string, unknown> | undefined)?.[field] ?? '')) throw new HttpsError('permission-denied', 'Změna obrázku vyžaduje připojování médií.');
+      });
+    }
+    await assertQuizAssets(transaction, db, quizId, media);
+    return updateQuizDetails(transaction, state, actor, {
+      ...metadata,
+      ...(metadata.printTemplate === undefined ? {} : { printTemplate: mergeStoredPrintTemplate(state.quiz.printTemplate, metadata.printTemplate) }),
+      ...(metadata.defaultDesign === undefined ? {} : { defaultDesign: mergeStoredDesign(state.quiz.defaultDesign, metadata.defaultDesign) }),
+      ...(metadata.resultTemplates === undefined ? {} : { resultTemplates: mergeStoredResultTemplates(state.quiz.resultTemplates, metadata.resultTemplates) }),
+    });
+  });
+});
+
+export const updateQuizSlide = quizMutation('updateQuizSlide', (payload, actor, quizId, revision) => {
+  const slideId = requiredId(payload, 'slideId');
+  const input = requestedSlide(payload);
+  return editQuiz(quizId, revision, async (transaction, state) => {
+    await assertQuizAssets(transaction, db, quizId, [input as unknown as Record<string, unknown>]);
+    protectPrivateMedia(state.slides, [input as unknown as Record<string, unknown>]);
+    const { index, slide: current } = requireSlide(state.slides, slideId);
+    const protectedInput = protectSlideFields(current.data, input);
+    const currentKind = storedKind(current);
+    if (isAutomaticScreen(current) && currentKind !== input.kind) throw new QuizEditorError('invalid-argument', 'Automatic slides must keep their type.');
+    const currentIsRound = isRoundKind(currentKind);
+    if (currentIsRound !== isRoundKind(input.kind)) {
+      throw new QuizEditorError('invalid-argument', 'Round headers cannot be converted to another slide type.');
+    }
+    if (input.kind !== 'legacy' && (currentKind === 'thank-you') !== (input.kind === 'thank-you')) {
+      throw new QuizEditorError('invalid-argument', 'A thank-you slide cannot be converted to or from another slide type.');
+    }
+    const data = preserveHiddenFields(current.data, applyKnownSlideUpdate(current.data, protectedInput));
+    const roundId = slideRoundId(current);
+    if (roundId && (isStoredRoundHeader(current) || currentKind === 'recap') && data.title !== current.data.title) {
+      const name = storedRoundDetails(requireRound(state.slides, roundId)).title;
+      if (name !== undefined) {
+        data.roundTitle = name;
+        data.customRoundHeading = data.title !== name;
       }
-      if (thankYou && state.slides.some(slide => storedKind(slide) === 'thank-you')) {
-        throw new QuizEditorError('failed-precondition', 'The quiz already has a thank-you slide.');
+    }
+    if (!roundId && data.isQuestion === true) data.roundId = state.quizRef.collection('rounds').doc().id;
+    if (current.data.isQuestion === true && !data.isQuestion) {
+      if (!currentMembership().permissions.includes('quiz.delete')) throw new HttpsError('permission-denied', 'Odstranění otázky vyžaduje právo mazat.');
+      removeFromRound(transaction, state, current);
+    }
+    const slides = [...state.slides];
+    slides[index] = { id: slideId, data };
+    const editedQuestion = roundId && current.data.isQuestion === true && data.isQuestion === true ? slideId : null;
+    return writeQuizState(transaction, state, slides, actor, slideId, { editedQuestion });
+  });
+});
+
+export const repairQuizPreflightIssue = quizMutation('repairQuizPreflightIssue', (payload, actor, quizId, revision) => {
+  const slideId = requiredId(payload, 'slideId');
+  const repair = requestedPreflightRepair(payload);
+  return editQuiz(quizId, revision, (transaction, state) => {
+    const { slide: current } = requireSlide(state.slides, slideId);
+    const applied = applyPreflightRepair(current, repair);
+    transaction.set(state.quizRef.collection('slides').doc(slideId), applied.slide.data);
+    const roundId = slideRoundId(current);
+    if (applied.kind === 'choice-answer' && roundId !== undefined && applied.privateCorrectAnswer !== undefined) {
+      transaction.set(
+        state.quizRef.collection('rounds').doc(roundId).collection('questions').doc(slideId),
+        { correctAnswer: applied.privateCorrectAnswer },
+        { merge: true },
+      );
+    }
+    return updateQuizDetails(transaction, state, actor, {}, slideId);
+  });
+});
+
+export const createQuizSlide = quizMutation('createQuizSlide', (payload, actor, quizId, revision) => {
+  const position = requestedPosition(payload);
+  const input = requestedSlide(payload);
+  const globalSection = payload.scope === 'quiz';
+  const firstRound = payload.scope === 'first-round';
+  const thankYou = input.kind === 'thank-you';
+  if ((payload.scope !== undefined && !globalSection && !firstRound) || (thankYou && !globalSection)
+    || (globalSection && !['intro', 'agenda', 'rules', 'thank-you', 'end', 'title', 'info'].includes(input.kind))) {
+    throw new HttpsError('invalid-argument', 'Invalid quiz-level section.');
+  }
+  const existingRoundId = payload.roundId === undefined ? undefined : requiredId(payload, 'roundId');
+  const roundContent = isQuestionKind(input.kind) || input.kind === 'recap';
+  if (existingRoundId !== undefined && (globalSection || !(isRoundKind(input.kind) || roundContent))) throw new HttpsError('invalid-argument', 'Existing round target requires a question, recap or round introduction.');
+  if (firstRound && (!roundContent || existingRoundId !== undefined)) throw new HttpsError('invalid-argument', 'The first round needs a question or recap.');
+  const quizRef = db.collection('quizzes').doc(quizId);
+  const slideRef = quizRef.collection('slides').doc();
+  return runAccessTransaction(db, async (transaction, read) => {
+    protectSlideFields(undefined, input);
+    const state = await loadQuizState(transaction, quizId, revision, read);
+    protectPrivateMedia(state.slides, [input as unknown as Record<string, unknown>]);
+    await assertQuizAssets(transaction, db, quizId, [input as unknown as Record<string, unknown>]);
+    if (state.slides.length >= maximumSlideCount || position > state.slides.length + 1) {
+      throw new QuizEditorError('invalid-argument', 'Slide position is outside the quiz range.');
+    }
+    if (thankYou && state.slides.some(slide => storedKind(slide) === 'thank-you')) {
+      throw new QuizEditorError('failed-precondition', 'The quiz already has a thank-you slide.');
+    }
+    if (firstRound && state.slides.some(slide => slideRoundId(slide) !== undefined)) {
+      throw new QuizEditorError('failed-precondition', 'The quiz already has a round.');
+    }
+    const before = state.slides[position - 2];
+    const inheritedRoundId = globalSection || before === undefined ? undefined : slideRoundId(before);
+    if (existingRoundId !== undefined && isRoundKind(input.kind)) validateExistingRoundHeaderTarget(state.slides, existingRoundId, position);
+    if (existingRoundId !== undefined && roundContent) {
+      const next = state.slides[position - 1];
+      const gapRound = questionRoundAtGap(state.slides.map(slideRoundId), position - 1, next?.data.isQuestion === true || next?.data.kind === 'recap');
+      if (existingRoundId !== gapRound) {
+        const members = state.slides.filter(slide => slideRoundId(slide) === existingRoundId);
+        const recap = members.find(slide => storedKind(slide) === 'recap');
+        const appendPosition = recap?.data.position ?? (Number(members.at(-1)?.data.position) + 1);
+        if (position !== appendPosition) throw new QuizEditorError('failed-precondition', 'Question target does not match the insertion position.');
       }
-      if (firstRound && state.slides.some(slide => slideRoundId(slide) !== undefined)) {
-        throw new QuizEditorError('failed-precondition', 'The quiz already has a round.');
-      }
-      const before = state.slides[position - 2];
-      const inheritedRoundId = globalSection || before === undefined ? undefined : slideRoundId(before);
-      if (existingRoundId !== undefined && isRoundKind(input.kind)) validateExistingRoundHeaderTarget(state.slides, existingRoundId, position);
-      if (existingRoundId !== undefined && roundContent) {
-        const next = state.slides[position - 1];
-        const gapRound = questionRoundAtGap(state.slides.map(slideRoundId), position - 1, next?.data.isQuestion === true || next?.data.kind === 'recap');
-        if (existingRoundId !== gapRound) {
-          const members = state.slides.filter(slide => slideRoundId(slide) === existingRoundId);
-          const recap = members.find(slide => storedKind(slide) === 'recap');
-          const appendPosition = recap?.data.position ?? (Number(members.at(-1)?.data.position) + 1);
-          if (position !== appendPosition) throw new QuizEditorError('failed-precondition', 'Question target does not match the insertion position.');
-        }
-      }
-      const roundId = existingRoundId ?? (isRoundKind(input.kind) || (inheritedRoundId === undefined && roundContent)
-        ? quizRef.collection('rounds').doc().id
-        : inheritedRoundId);
-      const created: StoredEditorSlide = {
-        id: slideRef.id,
-        data: createSlideData(input, position, roundId),
-      };
-      const updated = firstRound && roundId !== undefined
-        ? insertNativeRound(state, position - 1, roundId, '1. kolo', created).slides
-        : orderedWithPositions([...state.slides.slice(0, position - 1), created, ...state.slides.slice(position - 1)]);
-      const result = writeQuizState(transaction, state, updated, actor);
-      return { ...result, selectedSlideId: slideRef.id };
+    }
+    const roundId = existingRoundId ?? (isRoundKind(input.kind) || (inheritedRoundId === undefined && roundContent)
+      ? quizRef.collection('rounds').doc().id
+      : inheritedRoundId);
+    const created: StoredEditorSlide = {
+      id: slideRef.id,
+      data: createSlideData(input, position, roundId),
+    };
+    const updated = firstRound && roundId !== undefined
+      ? insertNativeRound(state, position - 1, roundId, '1. kolo', created).slides
+      : [...state.slides.slice(0, position - 1), created, ...state.slides.slice(position - 1)];
+    return writeQuizState(transaction, state, updated, actor, slideRef.id);
+  });
+});
+
+export const duplicateQuizSlide = quizMutation('duplicateQuizSlide', async (payload, actor, quizId, revision, auth) => {
+  const slideId = requiredId(payload, 'slideId');
+  const quizRef = db.collection('quizzes').doc(quizId);
+  const duplicateRef = quizRef.collection('slides').doc();
+  const copy = (transaction: Transaction, state: QuizState, precondition?: FirebaseFirestore.Precondition) => {
+    if (state.slides.length >= maximumSlideCount) {
+      throw new QuizEditorError('failed-precondition', 'Quiz reached the safe slide limit.');
+    }
+    const { index, slide: source } = requireSlide(state.slides, slideId);
+    if (storedKind(source) === 'thank-you') throw new QuizEditorError('failed-precondition', 'The quiz already has a thank-you slide.');
+    const data = { ...source.data };
+    if (isRoundKind(storedKind(source))) data.roundId = quizRef.collection('rounds').doc().id;
+    const updated = [...state.slides];
+    updated.splice(index + 1, 0, { id: duplicateRef.id, data });
+    return writeQuizState(transaction, state, updated, actor, duplicateRef.id, { precondition });
+  };
+  // Each slide mutation also updates the quiz. Pin that version at commit so
+  // competing copies don't both hold read locks on every slide they must write.
+  try {
+    return await db.runTransaction(async tx => {
+      const [member, snapshot] = await Promise.all([membership(auth, tx, ['quiz.edit']), quizRef.get()]);
+      const quiz = snapshot.data();
+      assertScope(member, { kind: 'quiz', id: quizId }, quiz?.createdBy);
+      assertQuizActive(quiz);
+      const state = await db.runTransaction(read => loadQuizState(read, quizId, revision, () => Promise.resolve(snapshot)),
+        { readOnly: true, readTime: snapshot.readTime });
+      return copy(tx, state, { lastUpdateTime: snapshot.updateTime! });
     });
   } catch (error) {
-    return mapError(error);
+    if (!isObject(error) || error.code !== 9) throw error;
+    return editQuiz(quizId, revision, copy);
   }
 });
 
-export const duplicateQuizSlide = securedOnCall('duplicateQuizSlide', callableOptions, async (request): Promise<EditorQuizMutationResponse> => {
-  try {
-    const actor = authorizeEditorAdmin(request.auth);
-    const quizId = requiredId(request.data, 'quizId');
-    const slideId = requiredId(request.data, 'slideId');
-    const revision = expectedRevision(request.data);
-    const quizRef = db.collection('quizzes').doc(quizId);
-    const duplicateRef = quizRef.collection('slides').doc();
-    return await runAccessTransaction(db, async (transaction) => {
-      const state = await loadQuizState(transaction, quizId, revision);
-      if (state.slides.length >= maximumSlideCount) {
-        throw new QuizEditorError('failed-precondition', 'Quiz reached the safe slide limit.');
-      }
-      const index = state.slides.findIndex((slide) => slide.id === slideId);
-      const source = state.slides[index];
-      if (source === undefined) throw new QuizEditorError('not-found', 'Quiz slide was not found.');
-      if (storedKind(source) === 'thank-you') throw new QuizEditorError('failed-precondition', 'The quiz already has a thank-you slide.');
-      const data = duplicateSlideData(source.data, index + 2);
-      if (isRoundKind(storedKind(source))) data.roundId = quizRef.collection('rounds').doc().id;
-      const duplicate: StoredEditorSlide = { id: duplicateRef.id, data };
-      const updated = orderedWithPositions([
-        ...state.slides.slice(0, index + 1), duplicate, ...state.slides.slice(index + 1),
-      ]);
-      const result = writeQuizState(transaction, state, updated, actor);
-      return { ...result, selectedSlideId: duplicateRef.id };
-    });
-  } catch (error) {
-    return mapError(error);
-  }
+export const deleteQuizSlide = quizMutation('deleteQuizSlide', (payload, actor, quizId, revision) => {
+  const slideId = requiredId(payload, 'slideId');
+  return editQuiz(quizId, revision, (transaction, state) => {
+    const { index, slide: current } = requireSlide(state.slides, slideId);
+    if (state.slides.length === 1 && storedKind(current) !== 'thank-you') {
+      throw new QuizEditorError('failed-precondition', 'A quiz must keep at least one slide.');
+    }
+    if (isAutomaticScreen(current)) throw new QuizEditorError('failed-precondition', 'Automatic slides cannot be deleted individually.');
+    const updated = state.slides.filter(slide => slide.id !== slideId);
+    removeFromRound(transaction, state, current, updated);
+    transaction.delete(state.quizRef.collection('slides').doc(slideId));
+    return writeQuizState(transaction, state, updated, actor, (updated[index] ?? updated.at(-1))?.id);
+  }, structureFields);
 });
 
-export const deleteQuizSlide = securedOnCall('deleteQuizSlide', callableOptions, async (request): Promise<EditorQuizMutationResponse> => {
-  try {
-    const actor = authorizeEditorAdmin(request.auth);
-    const quizId = requiredId(request.data, 'quizId');
-    const slideId = requiredId(request.data, 'slideId');
-    const revision = expectedRevision(request.data);
-    return await runAccessTransaction(db, async (transaction) => {
-      const state = await loadQuizState(transaction, quizId, revision);
-      const current = state.slides.find((slide) => slide.id === slideId);
-      if (current === undefined) throw new QuizEditorError('not-found', 'Quiz slide was not found.');
-      if (state.slides.length === 1 && storedKind(current) !== 'thank-you') {
-        throw new QuizEditorError('failed-precondition', 'A quiz must keep at least one slide.');
-      }
-      const roundId = slideRoundId(current);
-      if (isAutomaticScreen(current)) throw new QuizEditorError('failed-precondition', 'Automatic slides cannot be deleted individually.');
-      deleteOldDerivedQuestion(transaction, state, current);
-      transaction.delete(state.quizRef.collection('slides').doc(slideId));
-      const updated = orderedWithPositions(state.slides.filter((slide) => slide.id !== slideId));
-      if (roundId !== undefined && !updated.some((slide) => slideRoundId(slide) === roundId)) {
-        transaction.delete(state.quizRef.collection('rounds').doc(roundId));
-      }
-      const result = writeQuizState(transaction, state, updated, actor);
-      return { ...result, selectedSlideId: updated[Math.min((current.data.position as number) - 1, updated.length - 1)]?.id };
-    });
-  } catch (error) {
-    return mapError(error);
-  }
+function reorder(slides: readonly StoredEditorSlide[], slideId: string, move: ReturnType<typeof requestedSlideMove>, kind: 'slide' | 'question') {
+  if ('beforeSlideId' in move) return moveSlidesBefore(slides, slideId, move.beforeSlideId, move.moveRound);
+  const { index, slide } = requireSlide(slides, slideId, kind);
+  const target = index + move.direction;
+  if (!slides[target]) throw new QuizEditorError('invalid-argument', kind === 'question'
+    ? 'Question cannot move outside its round.' : 'Slide cannot move outside the quiz.');
+  const updated = [...slides];
+  [updated[index], updated[target]] = [slides[target], slide];
+  return updated;
+}
+
+export const moveQuizSlide = quizMutation('moveQuizSlide', (payload, actor, quizId, revision) => {
+  const slideId = requiredId(payload, 'slideId');
+  const move = requestedSlideMove(payload);
+  return editQuiz(quizId, revision, (transaction, state) => {
+    const updated = reorder(state.slides, slideId, move, 'slide');
+    return writeQuizState(transaction, state, updated, actor, slideId);
+  }, structureFields);
 });
 
-export const moveQuizSlide = securedOnCall('moveQuizSlide', callableOptions, async (request): Promise<EditorQuizMutationResponse> => {
-  try {
-    const actor = authorizeEditorAdmin(request.auth);
-    const quizId = requiredId(request.data, 'quizId');
-    const slideId = requiredId(request.data, 'slideId');
-    const revision = expectedRevision(request.data);
-    const move = requestedSlideMove(request.data);
-    return await runAccessTransaction(db, async (transaction) => {
-      const state = await loadQuizState(transaction, quizId, revision);
-      if ('beforeSlideId' in move) {
-        const updated = orderedWithPositions(moveSlidesBefore(state.slides, slideId, move.beforeSlideId, move.moveRound));
-        const result = writeQuizState(transaction, state, updated, actor);
-        return { ...result, selectedSlideId: slideId };
-      }
-      const { direction } = move;
-      const index = state.slides.findIndex((slide) => slide.id === slideId);
-      if (index < 0) throw new QuizEditorError('not-found', 'Quiz slide was not found.');
-      const targetIndex = index + direction;
-      if (targetIndex < 0 || targetIndex >= state.slides.length) {
-        throw new QuizEditorError('invalid-argument', 'Slide cannot move outside the quiz.');
-      }
-      const reordered = [...state.slides];
-      const target = reordered[targetIndex];
-      const current = reordered[index];
-      if (target === undefined || current === undefined) throw new QuizEditorError('failed-precondition', 'Slide order is malformed.');
-      reordered[index] = target;
-      reordered[targetIndex] = current;
-      const updated = orderedWithPositions(reordered);
-      const result = writeQuizState(transaction, state, updated, actor);
-      return { ...result, selectedSlideId: slideId };
-    });
-  } catch (error) {
-    return mapError(error);
-  }
+export const updateQuizRound = quizMutation('updateQuizRound', (payload, actor, quizId, revision) => {
+  const rename = { id: requiredId(payload, 'roundId'), title: requestedRoundTitle(payload) };
+  return editQuiz(quizId, revision, (transaction, state) => {
+    const [first] = requireRound(state.slides, rename.id);
+    return writeQuizState(transaction, state, state.slides, actor, first?.id, { rename });
+  }, structureFields);
 });
 
-export const updateQuizRound = securedOnCall('updateQuizRound', callableOptions, async (request): Promise<EditorQuizMutationResponse> => {
-  try {
-    const actor = authorizeEditorAdmin(request.auth);
-    const quizId = requiredId(request.data, 'quizId');
-    const roundId = requiredId(request.data, 'roundId');
-    const title = requestedRoundTitle(request.data);
-    const revision = expectedRevision(request.data);
-    return await runAccessTransaction(db, async (transaction) => {
-      const state = await loadQuizState(transaction, quizId, revision);
-      const members = state.slides.filter((slide) => slideRoundId(slide) === roundId);
-      if (members.length === 0) throw new QuizEditorError('not-found', 'Quiz round was not found.');
-      const previous = storedRoundName(members);
-      const updated = orderedWithPositions(state.slides.map((slide) => {
-        if (slideRoundId(slide) !== roundId) return slide;
-        const data: Record<string, unknown> = { ...slide.data, roundTitle: title };
-        if (isStoredRoundHeader(slide) || storedKind(slide) === 'recap') {
-          if (slide.data.customRoundHeading === true || (slide.data.title && slide.data.title !== previous)) data.customRoundHeading = true;
-          else data.title = title;
-        }
-        return { ...slide, data };
-      }));
-      const result = writeQuizState(transaction, state, updated, actor);
-      transaction.set(state.quizRef.collection('rounds').doc(roundId), { title }, { merge: true });
-      return { ...result, selectedSlideId: members[0]?.id };
+function insertQuestionsInRound(slides: StoredEditorSlide[], roundId: string, questions: readonly StoredEditorSlide[]) {
+  const target = requireRound(slides, roundId, 'Target quiz round was not found.');
+  const title = target.find(slide => typeof slide.data.roundTitle === 'string')?.data.roundTitle;
+  const recap = target.find(slide => storedKind(slide) === 'recap');
+  const index = recap ? slides.indexOf(recap) : slides.indexOf(target.at(-1)!) + 1;
+  slides.splice(index, 0, ...questions.map(slide => ({
+    ...slide, data: { ...slide.data, roundId, ...(typeof title === 'string' ? { roundTitle: title } : {}) },
+  })));
+}
+
+// Replace just the occupied slots so interleaved announcements keep their positions.
+function replaceSlots(slides: readonly StoredEditorSlide[], ordered: readonly StoredEditorSlide[]) {
+  const members = new Set(ordered);
+  let index = 0;
+  return slides.map(item => members.has(item) ? ordered[index++]! : item);
+}
+
+function questionMove(name: 'reorderQuizQuestion' | 'moveQuizQuestionToRound') {
+  return quizMutation(name, (payload, actor, quizId, revision) => {
+    const slideId = requiredId(payload, 'slideId');
+    const move = name === 'reorderQuizQuestion' ? requestedSlideMove(payload) : undefined;
+    const target = !move || payload.targetRoundId !== undefined ? requiredId(payload, 'targetRoundId') : undefined;
+    if (payload.moveRound !== undefined || (target && payload.direction !== undefined) || (!move && payload.beforeSlideId !== undefined)) {
+      throw new QuizEditorError('invalid-argument', 'Invalid question move.');
+    }
+    return editQuiz(quizId, revision, async (transaction, state) => {
+      const { slide } = requireSlide(state.slides, slideId, 'question');
+      if (target && target === slideRoundId(slide)) throw new QuizEditorError('invalid-argument', 'Question is already in this round.');
+      let slides = target ? state.slides.filter(item => item !== slide) : [...state.slides];
+      if (target) insertQuestionsInRound(slides, target, [slide]);
+      if (move) {
+        const roundId = target ?? slideRoundId(slide);
+        const questions = slides.filter(item => item.data.isQuestion === true && slideRoundId(item) === roundId);
+        const ordered = reorder(questions, slideId, move, 'question');
+        const updated = replaceSlots(slides, ordered);
+        // Conflicting legacy titles were resolved after the transfer or the first adjacent swap.
+        if (roundId && 'beforeSlideId' in move && questions.some(q => q.data.roundTitle !== questions[0]!.data.roundTitle)) {
+          const delta = ordered.indexOf(slide) - questions.indexOf(slide);
+          const first = target || !delta ? slides
+            : replaceSlots(slides, reorder(questions, slideId, { direction: delta < 0 ? -1 : 1 }, 'question'));
+          const normalized = new Map(prepareSlides(first).slides.map(item => [item.id, item]));
+          slides = updated.map(item => normalized.get(item.id)!);
+        } else slides = updated;
+      }
+      const result = await writeQuizState(transaction, state, slides, actor, slideId, { rearranged: true });
+      if (target) removeFromRound(transaction, state, slide, slides);
+      return result;
+    }, structureFields);
+  });
+}
+
+export const reorderQuizQuestion = questionMove('reorderQuizQuestion');
+export const moveQuizQuestionToRound = questionMove('moveQuizQuestionToRound');
+
+export const duplicateQuizRound = quizMutation('duplicateQuizRound', (payload, actor, quizId, revision) => {
+  const roundId = requiredId(payload, 'roundId');
+  return editQuiz(quizId, revision, (transaction, state) => {
+    const source = requireRound(state.slides, roundId);
+    if (state.slides.length + source.length > maximumSlideCount) {
+      throw new QuizEditorError('failed-precondition', 'Duplicated round would make the quiz too large.');
+    }
+    const newRoundId = state.quizRef.collection('rounds').doc().id;
+    const { title: currentTitle } = storedRoundDetails(source);
+    const copiedTitle = currentTitle?.trim() ? `${currentTitle} – kopie` : 'Kopie kola';
+    const copies = source.map(slide => {
+      const data: Record<string, unknown> = { ...slide.data, roundId: newRoundId, roundTitle: copiedTitle };
+      if ((isStoredRoundHeader(slide) || storedKind(slide) === 'recap') && !data.customRoundHeading
+        && (!data.title || data.title === currentTitle)) data.title = copiedTitle;
+      return { id: state.quizRef.collection('slides').doc().id, data };
     });
-  } catch (error) {
-    return mapError(error);
-  }
+    const combined = [...state.slides];
+    combined.splice(combined.indexOf(source.at(-1)!) + 1, 0, ...copies);
+    return writeQuizState(transaction, state, combined, actor, copies[0]?.id, { rearranged: true });
+  });
 });
 
-export const reorderQuizQuestion = securedOnCall('reorderQuizQuestion', callableOptions, async (request): Promise<EditorQuizMutationResponse> => {
-  try {
-    const actor = authorizeEditorAdmin(request.auth);
-    const quizId = requiredId(request.data, 'quizId');
-    const slideId = requiredId(request.data, 'slideId');
-    const direction = requestedDirection(request.data);
-    const revision = expectedRevision(request.data);
-    return await runAccessTransaction(db, async (transaction) => {
-      const state = await loadQuizState(transaction, quizId, revision);
-      const current = state.slides.find((slide) => slide.id === slideId);
-      const roundId = current === undefined ? undefined : slideRoundId(current);
-      if (current === undefined || current.data.isQuestion !== true) {
-        throw new QuizEditorError('not-found', 'Quiz question was not found.');
-      }
-      const questions = state.slides.filter((slide) => slideRoundId(slide) === roundId && slide.data.isQuestion === true);
-      const questionIndex = questions.findIndex((slide) => slide.id === slideId);
-      const target = questions[questionIndex + direction];
-      if (target === undefined) throw new QuizEditorError('invalid-argument', 'Question cannot move outside its round.');
-      const currentIndex = state.slides.findIndex((slide) => slide.id === current.id);
-      const targetIndex = state.slides.findIndex((slide) => slide.id === target.id);
-      const reordered = [...state.slides];
-      reordered[currentIndex] = target;
-      reordered[targetIndex] = current;
-      const updated = orderedWithPositions(reordered);
-      const result = writeQuizState(transaction, state, updated, actor);
-      return { ...result, selectedSlideId: slideId };
-    });
-  } catch (error) {
-    return mapError(error);
-  }
+export const moveQuizRound = quizMutation('moveQuizRound', (payload, actor, quizId, revision) => {
+  const roundId = requiredId(payload, 'roundId');
+  const before = payload.beforeRoundId;
+  if (before !== undefined && payload.direction !== undefined) throw new QuizEditorError('invalid-argument', 'Ambiguous round move.');
+  const move = before === undefined ? requestedDirection(payload) : before === null ? null : requiredId(payload, 'beforeRoundId');
+  return editQuiz(quizId, revision, (transaction, state) => {
+    const groups = slidesByRound(state.slides);
+    const selected = groups.get(roundId);
+    const ids = [...groups.keys()];
+    const from = ids.indexOf(roundId);
+    const order = ids.filter(id => id !== roundId);
+    const to = typeof move === 'number' ? from + move : move === null ? order.length : order.indexOf(move);
+    if (!selected || to < 0 || to > order.length || to === from) throw new QuizEditorError('invalid-argument', 'Round cannot move further.');
+
+    let slides = state.slides;
+    const step = Math.sign(to - from);
+    for (let i = from; i !== to; i += step) {
+      const target = groups.get(ids[i + step]!)!;
+      slides = replaceSlots(slides, step < 0 ? [...selected, ...target] : [...target, ...selected]);
+    }
+    // Interleaved imports can skip a round during a swap. Keep other members in their original order.
+    order.splice(to, 0, roundId);
+    if (typeof move !== 'number' && [...slidesByRound(slides).keys()].some((id, i) => id !== order[i])) {
+      const rest = state.slides.filter(item => slideRoundId(item) && slideRoundId(item) !== roundId);
+      rest.splice(move === null ? rest.length : rest.findIndex(item => slideRoundId(item) === move), 0, ...selected);
+      slides = replaceSlots(state.slides, rest);
+    }
+    return writeQuizState(transaction, state, slides, actor, selected[0]?.id, { rearranged: true });
+  }, structureFields);
 });
 
-export const moveQuizQuestionToRound = securedOnCall('moveQuizQuestionToRound', callableOptions, async (request): Promise<EditorQuizMutationResponse> => {
-  try {
-    const actor = authorizeEditorAdmin(request.auth);
-    const quizId = requiredId(request.data, 'quizId');
-    const slideId = requiredId(request.data, 'slideId');
-    const targetRoundId = requiredId(request.data, 'targetRoundId');
-    const revision = expectedRevision(request.data);
-    return await runAccessTransaction(db, async (transaction) => {
-      const state = await loadQuizState(transaction, quizId, revision);
-      const current = state.slides.find((slide) => slide.id === slideId);
-      const sourceRoundId = current === undefined ? undefined : slideRoundId(current);
-      if (current === undefined || current.data.isQuestion !== true) {
-        throw new QuizEditorError('not-found', 'Quiz question was not found.');
+export const removeQuizRound = quizMutation('removeQuizRound', (payload, actor, quizId, revision) => {
+  const roundId = requiredId(payload, 'roundId');
+  const mode = requestedRoundRemovalMode(payload);
+  const targetRoundId = mode === 'move' ? requiredId(payload, 'targetRoundId') : undefined;
+  return editQuiz(quizId, revision, (transaction, state) => {
+    const source = requireRound(state.slides, roundId);
+    if (targetRoundId === roundId) throw new QuizEditorError('invalid-argument', 'Target round must be different.');
+    const kept = state.slides.filter(slide => slideRoundId(slide) !== roundId);
+    const movedQuestions = targetRoundId === undefined ? [] : questionsOf(source);
+    if (targetRoundId !== undefined) insertQuestionsInRound(kept, targetRoundId, movedQuestions);
+    if (kept.length === 0) throw new QuizEditorError('failed-precondition', 'A quiz must keep at least one slide.');
+    for (const slide of source) {
+      removeFromRound(transaction, state, slide);
+      if (targetRoundId === undefined || slide.data.isQuestion !== true) {
+        transaction.delete(state.quizRef.collection('slides').doc(slide.id));
       }
-      if (sourceRoundId !== undefined && sourceRoundId === targetRoundId) throw new QuizEditorError('invalid-argument', 'Question is already in this round.');
-      const targetMembers = state.slides.filter((slide) => slideRoundId(slide) === targetRoundId);
-      if (targetMembers.length === 0) throw new QuizEditorError('not-found', 'Target quiz round was not found.');
-      const targetTitle = targetMembers.find((slide) => typeof slide.data.roundTitle === 'string')?.data.roundTitle;
-      const moved: StoredEditorSlide = {
-        ...current,
-        data: {
-          ...current.data,
-          roundId: targetRoundId,
-          ...(typeof targetTitle === 'string' ? { roundTitle: targetTitle } : {}),
-        },
-      };
-      const without = state.slides.filter((slide) => slide.id !== slideId);
-      const recapIndex = without.findIndex((slide) => slideRoundId(slide) === targetRoundId && storedKind(slide) === 'recap');
-      const lastTargetIndex = without.reduce((found, slide, index) => slideRoundId(slide) === targetRoundId ? index : found, -1);
-      const insertIndex = recapIndex >= 0 ? recapIndex : lastTargetIndex + 1;
-      without.splice(insertIndex, 0, moved);
-      deleteOldDerivedQuestion(transaction, state, current);
-      const updated = orderedWithPositions(without);
-      if (sourceRoundId !== undefined && !updated.some((slide) => slideRoundId(slide) === sourceRoundId)) {
-        transaction.delete(state.quizRef.collection('rounds').doc(sourceRoundId));
-      }
-      const result = writeQuizState(transaction, state, updated, actor);
-      return { ...result, selectedSlideId: slideId };
-    });
-  } catch (error) {
-    return mapError(error);
-  }
-});
-
-export const duplicateQuizRound = securedOnCall('duplicateQuizRound', callableOptions, async (request): Promise<EditorQuizMutationResponse> => {
-  try {
-    const actor = authorizeEditorAdmin(request.auth);
-    const quizId = requiredId(request.data, 'quizId');
-    const roundId = requiredId(request.data, 'roundId');
-    const revision = expectedRevision(request.data);
-    return await runAccessTransaction(db, async (transaction) => {
-      const state = await loadQuizState(transaction, quizId, revision);
-      const source = state.slides.filter((slide) => slideRoundId(slide) === roundId);
-      if (source.length === 0) throw new QuizEditorError('not-found', 'Quiz round was not found.');
-      if (state.slides.length + source.length > maximumSlideCount) {
-        throw new QuizEditorError('failed-precondition', 'Duplicated round would make the quiz too large.');
-      }
-      const newRoundId = state.quizRef.collection('rounds').doc().id;
-      const currentTitle = storedRoundName(source);
-      const copiedTitle = typeof currentTitle === 'string' && currentTitle.trim() !== '' ? `${currentTitle} – kopie` : 'Kopie kola';
-      const copies = source.map((slide) => ({
-        id: state.quizRef.collection('slides').doc().id,
-        data: {
-          ...slide.data,
-          roundId: newRoundId,
-          roundTitle: copiedTitle,
-          ...((isStoredRoundHeader(slide) || storedKind(slide) === 'recap') && !slide.data.customRoundHeading && (!slide.data.title || slide.data.title === currentTitle) ? { title: copiedTitle } : {}),
-        },
-      }));
-      const sourceLastIndex = state.slides.reduce((found, slide, index) => slideRoundId(slide) === roundId ? index : found, -1);
-      const combined = [...state.slides];
-      combined.splice(sourceLastIndex + 1, 0, ...copies);
-      const updated = orderedWithPositions(combined);
-      const result = writeQuizState(transaction, state, updated, actor);
-      return { ...result, selectedSlideId: copies[0]?.id };
-    });
-  } catch (error) {
-    return mapError(error);
-  }
-});
-
-export const moveQuizRound = securedOnCall('moveQuizRound', callableOptions, async (request): Promise<EditorQuizMutationResponse> => {
-  try {
-    const actor = authorizeEditorAdmin(request.auth);
-    const quizId = requiredId(request.data, 'quizId');
-    const roundId = requiredId(request.data, 'roundId');
-    const direction = requestedDirection(request.data);
-    const revision = expectedRevision(request.data);
-    return await runAccessTransaction(db, async (transaction) => {
-      const state = await loadQuizState(transaction, quizId, revision);
-      const roundIds = [...new Set(state.slides.map(slideRoundId).filter((value): value is string => value !== undefined))];
-      const roundIndex = roundIds.indexOf(roundId);
-      const targetRoundId = roundIds[roundIndex + direction];
-      if (roundIndex < 0 || targetRoundId === undefined) throw new QuizEditorError('invalid-argument', 'Round cannot move further.');
-      const selected = state.slides.filter((slide) => slideRoundId(slide) === roundId);
-      const target = state.slides.filter((slide) => slideRoundId(slide) === targetRoundId);
-      const replacement = direction === -1 ? [...selected, ...target] : [...target, ...selected];
-      const involvedIds = new Set(replacement.map((slide) => slide.id));
-      let replacementIndex = 0;
-      const reordered = state.slides.map((slide) => involvedIds.has(slide.id) ? replacement[replacementIndex++]! : slide);
-      const updated = orderedWithPositions(reordered);
-      const result = writeQuizState(transaction, state, updated, actor);
-      return { ...result, selectedSlideId: selected[0]?.id };
-    });
-  } catch (error) {
-    return mapError(error);
-  }
-});
-
-export const removeQuizRound = securedOnCall('removeQuizRound', callableOptions, async (request): Promise<EditorQuizMutationResponse> => {
-  try {
-    const actor = authorizeEditorAdmin(request.auth);
-    const quizId = requiredId(request.data, 'quizId');
-    const roundId = requiredId(request.data, 'roundId');
-    const revision = expectedRevision(request.data);
-    const mode = requestedRoundRemovalMode(request.data);
-    const targetRoundId = mode === 'move' ? requiredId(request.data, 'targetRoundId') : undefined;
-    return await runAccessTransaction(db, async (transaction) => {
-      const state = await loadQuizState(transaction, quizId, revision);
-      const source = state.slides.filter((slide) => slideRoundId(slide) === roundId);
-      if (source.length === 0) throw new QuizEditorError('not-found', 'Quiz round was not found.');
-      const questions = source.filter((slide) => slide.data.isQuestion === true);
-      if (targetRoundId === roundId) throw new QuizEditorError('invalid-argument', 'Target round must be different.');
-      const target = targetRoundId === undefined ? [] : state.slides.filter((slide) => slideRoundId(slide) === targetRoundId);
-      if (mode === 'move' && target.length === 0) throw new QuizEditorError('not-found', 'Target quiz round was not found.');
-      const movedTitle = target.find((slide) => typeof slide.data.roundTitle === 'string')?.data.roundTitle;
-      const sourceIds = new Set(source.map((slide) => slide.id));
-      const kept = state.slides.filter((slide) => !sourceIds.has(slide.id));
-      let movedQuestions: StoredEditorSlide[] = [];
-      if (mode === 'move' && targetRoundId !== undefined) {
-        movedQuestions = questions.map((slide) => ({
-          ...slide,
-          data: {
-            ...slide.data,
-            roundId: targetRoundId,
-            ...(typeof movedTitle === 'string' ? { roundTitle: movedTitle } : {}),
-          },
-        }));
-        const recapIndex = kept.findIndex((slide) => slideRoundId(slide) === targetRoundId && storedKind(slide) === 'recap');
-        const lastTargetIndex = kept.reduce((found, slide, index) => slideRoundId(slide) === targetRoundId ? index : found, -1);
-        kept.splice(recapIndex >= 0 ? recapIndex : lastTargetIndex + 1, 0, ...movedQuestions);
-      }
-      if (kept.length === 0) throw new QuizEditorError('failed-precondition', 'A quiz must keep at least one slide.');
-      for (const slide of source) {
-        deleteOldDerivedQuestion(transaction, state, slide);
-        if (!movedQuestions.some((moved) => moved.id === slide.id)) {
-          transaction.delete(state.quizRef.collection('slides').doc(slide.id));
-        }
-      }
-      transaction.delete(state.quizRef.collection('rounds').doc(roundId));
-      const updated = orderedWithPositions(kept);
-      const result = writeQuizState(transaction, state, updated, actor);
-      return { ...result, selectedSlideId: movedQuestions[0]?.id ?? updated[0]?.id };
-    });
-  } catch (error) {
-    return mapError(error);
-  }
+    }
+    transaction.delete(state.quizRef.collection('rounds').doc(roundId));
+    return writeQuizState(transaction, state, kept, actor, movedQuestions[0]?.id ?? kept[0]?.id);
+  }, structureFields);
 });
 
 /** Native round creation keeps its header and recap in the same bounded transaction. */
-export const createQuizRound = securedOnCall('createQuizRound', callableOptions, async (request): Promise<EditorQuizMutationResponse> => {
-  try {
-    const actor = authorizeEditorAdmin(request.auth), quizId = requiredId(request.data, 'quizId');
-    const revision = expectedRevision(request.data), title = requestedRoundTitle(request.data);
-    return await runAccessTransaction(db, async transaction => {
-      const state = await loadQuizState(transaction, quizId, revision);
-      const roundId = state.quizRef.collection('rounds').doc().id;
-      const closing = state.slides.findIndex(slide => slide.data.kind === 'thank-you' || slide.data.kind === 'end');
-      const at = isObject(request.data) && request.data.position !== undefined ? requestedPosition(request.data) - 1
-        : closing < 0 ? state.slides.length : closing;
-      if (at > state.slides.length) throw new QuizEditorError('invalid-argument', 'Round position is outside the quiz range.');
-      const { slides, headerId } = insertNativeRound(state, at, roundId, title);
-      const result = writeQuizState(transaction, state, slides, actor);
-      return { ...result, selectedSlideId: headerId };
-    });
-  } catch (error) { return mapError(error); }
+export const createQuizRound = quizMutation('createQuizRound', (payload, actor, quizId, revision) => {
+  const title = requestedRoundTitle(payload);
+  return editQuiz(quizId, revision, (transaction, state) => {
+    const roundId = state.quizRef.collection('rounds').doc().id;
+    const closing = state.slides.findIndex(slide => slide.data.kind === 'thank-you' || slide.data.kind === 'end');
+    const at = payload.position !== undefined ? requestedPosition(payload) - 1
+      : closing < 0 ? state.slides.length : closing;
+    if (at > state.slides.length) throw new QuizEditorError('invalid-argument', 'Round position is outside the quiz range.');
+    const { slides, headerId } = insertNativeRound(state, at, roundId, title);
+    return writeQuizState(transaction, state, slides, actor, headerId);
+  }, structureFields);
 });

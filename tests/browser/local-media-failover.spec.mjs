@@ -90,7 +90,7 @@ async function createCase(context, page, baseURL, testInfo, withBackup = true) {
       page.waitForEvent('popup'),
       page.getByRole('button', { name: 'Otevřít projektor', exact: true }).click(),
     ]);
-    await expect(projector.getByText('Čekáme na první slide', { exact: true })).toBeVisible();
+    await expect(projector.getByText('VÍTEJTE NA KVÍZU', { exact: true })).toBeVisible();
     return { fixture, prompt, bytes, snapshotId, sessionId, projector, backupPath };
   } catch (error) {
     await fixture.dispose();
@@ -559,7 +559,7 @@ test('clears a local image when active Firestore authority is lost while the bro
       return route.fallback();
     });
     await projector.reload();
-    await expect(projector.getByText('Čekáme na první slide', { exact: true })).toBeVisible();
+    await expect(projector.getByText('VÍTEJTE NA KVÍZU', { exact: true })).toBeVisible();
     await projector.route(gatewayFor(prompt.reference, sessionId), route => route.request().method() === 'GET' ? route.abort('connectionfailed') : route.fallback());
     await fixture.navigate(sessionId, 3);
     await decoded(projector, 'local');

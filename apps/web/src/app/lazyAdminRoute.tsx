@@ -12,3 +12,8 @@ export function lazyAdminRoute(load: () => Promise<ComponentType>, requires: rea
     return { Component: GuardedPage };
   };
 }
+
+// Only load the editor code on intent. Quiz data still waits for authorized navigation.
+export const loadEditor = () => import('../routes/admin/QuizEditorPage').then(module => module.QuizEditorPage);
+const preloadEditor = () => { void loadEditor().catch(() => undefined); };
+export const editorLinkEvents = { onPointerEnter: preloadEditor, onFocus: preloadEditor };

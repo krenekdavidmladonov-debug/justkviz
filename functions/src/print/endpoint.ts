@@ -1,6 +1,7 @@
+import { isObject } from '../request-fields.js';
 import { isWarmupPing, warmupResponse } from '../warmup/ping.js';
 import { assertEventReadable } from '../events/guards.js';
-import { getApps, initializeApp } from 'firebase-admin/app';
+import '../admin.js';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
 import * as logger from 'firebase-functions/logger';
@@ -19,13 +20,11 @@ import { mediaBucket } from '../media/storage.js';
 import { printLogoAsset } from './logo.js';
 import { assertCurrentPrintSource } from './source-guard.js';
 
-if (getApps().length === 0) initializeApp();
-
 function record(value: unknown): Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (!isObject(value)) {
     throw new PrintCenterError(422, 'malformed-data', 'Data pro tisk nejsou platná.');
   }
-  return value as Record<string, unknown>;
+  return value;
 }
 
 function bearerToken(header: string | undefined): string {
@@ -129,13 +128,9 @@ export const generatePrintArtifact = onRequest(
       const eventSnapshot = await db.collection('events').doc(eventId).get();
       if (!eventSnapshot.exists) throw new PrintCenterError(404, 'event-not-found', 'Akce nebyla nalezena.');
       const eventData = record(eventSnapshot.data());
-      const assignmentValue = eventData.quizAssignment;
-      if (typeof assignmentValue !== 'object' || assignmentValue === null || Array.isArray(assignmentValue)) {
-        throw new PrintCenterError(409, 'event-not-locked', 'Nejdříve na detailu akce vyberte kvíz a použijte „Zkontrolovat a připravit“. Potom budou tiskové materiály dostupné.');
-      }
-      const assignment = assignmentValue as Record<string, unknown>;
-      if (typeof assignment.snapshotId !== 'string' || assignment.snapshotId.length === 0) {
-        throw new PrintCenterError(409, 'event-not-locked', 'Nejdříve na detailu akce vyberte kvíz a použijte „Zkontrolovat a připravit“. Potom budou tiskové materiály dostupné.');
+      const assignment = eventData.quizAssignment;
+      if (!isObject(assignment) || typeof assignment.snapshotId !== 'string' || !assignment.snapshotId) {
+        throw new PrintCenterError(409, 'event-not-locked', 'Nejdříve na detailu akce vyberte kvíz a použijte „Připravit ke hraní“. Potom budou tiskové materiály dostupné.');
       }
 
       const snapshotRef = db.collection('quizSnapshots').doc(assignment.snapshotId);
@@ -145,11 +140,12 @@ export const generatePrintArtifact = onRequest(
         snapshotRef.collection('slides').orderBy('position').limit(PRINT_LIMITS.slides + 1).get(),
       ]);
       if (!snapshot.exists) throw new PrintCenterError(409, 'snapshot-missing', 'Připravená verze kvízu nebyla nalezena. Zkontrolujte přípravu kvízu na detailu akce.');
-      assertCurrentPrintSource(assignment, assignment, snapshot.data(), eventId);
+      const source = record(snapshot.data());
+      assertCurrentPrintSource(assignment, assignment, source, eventId);
 
       const printEvent = mapSnapshotToPrintEvent(
         eventData,
-        record(snapshot.data()),
+        source,
         rounds.docs.map((document) => ({ id: document.id, data: record(document.data()) })),
         slides.docs.map((document) => ({ id: document.id, data: record(document.data()) })),
       );
@@ -159,7 +155,7 @@ export const generatePrintArtifact = onRequest(
       const logoReference = showLogo ? printEvent.quiz.printTemplate?.logoImage : undefined;
       if (logoReference) {
         const parsed = parseQuizAsset(logoReference);
-        const snapshotQuizId = record(snapshot.data()).quizId;
+        const snapshotQuizId = source.quizId;
         // Validate ownership before reading metadata, then validate the exact immutable generation.
         if (parsed && parsed.quizId !== snapshotQuizId) throw new PrintCenterError(422, 'invalid-logo', 'Logo nepatří do připraveného kvízu.');
         const asset = parsed ? (await db.doc(`quizzes/${parsed.quizId}/mediaAssets/${parsed.assetId}`).get()).data() : undefined;

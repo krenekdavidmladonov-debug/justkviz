@@ -24,7 +24,6 @@ export const hideAnswer = (sessionId: string, expectedRevision: number) => invok
 export const playMedia = (sessionId: string, expectedRevision: number, mode: 'clip' | 'original' | 'answer' = 'clip') => invoke('playMedia', { sessionId, expectedRevision, mode });
 export const stopMedia = revisionAction('stopMedia');
 export const replayMedia = revisionAction('replayMedia');
-export const startIntro = revisionAction('startIntro');
 export const endLiveSession = (sessionId: string, expectedRevision: number, completeEvent = false) =>
   invoke('endLiveSession', { sessionId, expectedRevision, ...(completeEvent ? { completeEvent: true } : {}) });
 
@@ -34,14 +33,6 @@ export function goToSlide(sessionId: string, expectedRevision: number, position:
 
 export function selectRecapQuestion(sessionId: string, expectedRevision: number, position: number): Promise<LiveActionResponse> {
   return invoke('selectRecapQuestion', { sessionId, expectedRevision, position });
-}
-
-export function finishMedia(
-  sessionId: string,
-  expectedRevision: number,
-  mediaGeneration: number,
-): Promise<LiveActionResponse> {
-  return invoke('finishMedia', { sessionId, expectedRevision, mediaGeneration });
 }
 
 export function reportMediaPlayback(

@@ -5,13 +5,14 @@ import { createRoot } from 'react-dom/client';
 import { createMemoryRouter, RouterProvider, useParams } from 'react-router-dom';
 import { expect, test, vi } from 'vitest';
 
-import { readPublicLiveStateFromServer, subscribePublicLiveState } from '../apps/web/src/features/live/liveRepository';
+import { subscribePublicLiveState, waitForMediaReads } from '../apps/web/src/features/live/liveRepository';
 import type { PublicLiveState } from '../apps/web/src/features/live/types';
+import { restartProjectorNetwork } from '../apps/web/src/services/firebase/firestore';
 import { ProjectorPage } from '../apps/web/src/routes/projector/ProjectorPage';
 
-vi.mock('../apps/web/src/features/live/liveRepository', () => ({
-  readPublicLiveStateFromServer: vi.fn(),
-  subscribePublicLiveState: vi.fn(),
+vi.mock('../apps/web/src/features/live/liveRepository', () => ({ subscribePublicLiveState: vi.fn(), waitForMediaReads: vi.fn().mockResolvedValue(undefined) }));
+vi.mock('../apps/web/src/services/firebase/firestore', () => ({
+  observeListenFailure: vi.fn(), restartProjectorNetwork: vi.fn().mockResolvedValue(undefined),
 }));
 
 const firstSession = 'synthetic-projector-a';
@@ -33,12 +34,8 @@ const secondState: PublicLiveState = {
 
 test('switches projector sessions without committing the previous session content under the new route', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  let confirmSecond: (state: PublicLiveState) => void = () => { throw new Error('Second read was not started.'); };
-  const readSecond = new Promise<PublicLiveState>(resolve => { confirmSecond = resolve; });
-  vi.mocked(readPublicLiveStateFromServer).mockImplementation(sessionId =>
-    sessionId === firstSession ? Promise.resolve(firstState) : readSecond);
   const unsubscribe = vi.fn();
-  vi.mocked(subscribePublicLiveState).mockReturnValue(unsubscribe);
+  const listen = vi.mocked(subscribePublicLiveState).mockClear().mockReturnValue(unsubscribe);
 
   const secondRouteCommits: string[] = [];
   function ObserveRouteCommit() {
@@ -58,19 +55,19 @@ test('switches projector sessions without committing the previous session conten
   });
   try {
     await act(async () => { root.render(<RouterProvider router={router} />); });
+    const showFirst = listen.mock.calls[0]![1];
+    act(() => showFirst(firstState));
     expect(host.textContent).toContain(priorAnswer);
-    const oldSubscription = vi.mocked(subscribePublicLiveState).mock.calls.find(([sessionId]) => sessionId === firstSession);
-    expect(oldSubscription).toBeDefined();
 
     await act(async () => { await router.navigate('/projector/' + secondSession); });
     expect(unsubscribe).toHaveBeenCalledOnce();
-    expect(readPublicLiveStateFromServer).toHaveBeenCalledWith(secondSession);
+    expect(listen.mock.calls[1]![0]).toBe(secondSession);
     expect(host.textContent).toContain('Načítám projektor');
-    await act(async () => { oldSubscription?.[1]({ ...firstState, revision: 99 }); });
+    act(() => showFirst({ ...firstState, revision: 99 }));
     expect(host.textContent).toContain('Načítám projektor');
     expect(host.textContent).not.toContain(priorAnswer);
 
-    await act(async () => { confirmSecond(secondState); });
+    act(() => listen.mock.calls[1]![1](secondState));
     expect(host.textContent).toContain(nextQuestion);
     expect(host.textContent).not.toContain(priorAnswer);
     expect(secondRouteCommits).toHaveLength(1);
@@ -79,5 +76,62 @@ test('switches projector sessions without committing the previous session conten
     await act(async () => { root.unmount(); });
     router.dispose();
     host.remove();
+  }
+});
+
+test.each([false, true])('a 2.8 s spike keeps the frame but a stalled renewal clears it (media read stalled: %s)', async stalled => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  vi.useFakeTimers();
+  const listen = vi.mocked(subscribePublicLiveState).mockClear().mockReturnValue(vi.fn());
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const router = createMemoryRouter([{ path: '/:sessionId', element: <ProjectorPage /> }], { initialEntries: ['/' + firstSession] });
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  try {
+    await act(async () => { root.render(<RouterProvider router={router} />); });
+    act(() => listen.mock.calls[0]![1](firstState));
+    const frame = host.querySelector('.projector-viewport');
+    expect(frame).not.toBeNull();
+    for (let index = 0; index < 2; index++) {
+      await advance(6_499);
+      expect(listen).toHaveBeenCalledTimes(index + 1);
+      await advance(1 + 2_800);
+      expect(host.querySelector('.projector-viewport')).toBe(frame);
+      act(() => listen.mock.calls[index + 1]![1](firstState));
+    }
+    act(() => listen.mock.calls[2]![1]({ ...firstState, revision: firstState.revision + 1 }));
+    if (stalled) {
+      vi.mocked(waitForMediaReads).mockReturnValueOnce(new Promise(() => {}));
+      vi.mocked(restartProjectorNetwork).mockRejectedValueOnce(new Error('Network unavailable'));
+    }
+    await advance(9_499);
+    expect(listen).toHaveBeenCalledTimes(stalled ? 3 : 4);
+    const late = listen.mock.calls.at(-1)![1];
+    expect(host.querySelector('.projector-viewport')).toBe(frame);
+    expect(host.textContent).toContain(priorAnswer);
+    await advance(1);
+    act(() => late({ ...firstState, revision: 99 }));
+    expect(host.textContent).toContain('Projektor není připojen');
+    expect(host.textContent).not.toContain(priorAnswer);
+    const silent = listen.mock.calls.at(-1)!;
+    const attempts = listen.mock.calls.length;
+    expect(attempts).toBe(stalled ? 3 : 5);
+    await advance(9_499);
+    expect(listen).toHaveBeenCalledTimes(attempts);
+    await advance(1);
+    expect(listen).toHaveBeenCalledTimes(attempts + 1);
+    act(() => silent[1]({ ...firstState, revision: 99 }));
+    expect(host.textContent).not.toContain(priorAnswer);
+    act(() => listen.mock.calls.at(-1)![1]({ ...secondState, sessionId: firstSession, revision: 14 }));
+    expect(host.textContent).toContain(nextQuestion);
+    act(() => listen.mock.calls.at(-1)![2](Object.assign(new Error(), { code: 'permission-denied' })));
+    act(() => listen.mock.calls.at(-1)![1]({ ...firstState, revision: 99 }));
+    expect(host.textContent).not.toContain(priorAnswer);
+    await advance(20_000);
+    expect(listen).toHaveBeenCalledTimes(attempts + 1);
+  } finally {
+    await act(async () => { root.unmount(); });
+    router.dispose();
+    vi.useRealTimers();
   }
 });

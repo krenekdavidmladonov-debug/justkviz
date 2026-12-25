@@ -10,9 +10,9 @@ import { readyShowAudio, requestedShowPreferences, type ShowAudioBindings } from
 const options = { region: 'europe-west1', cors: true, maxInstances: 10 };
 export const readEventShowPreferences = securedOnCall('readEventShowPreferences', options, async request => {
   const data = mediaInput(request.data, ['eventId']), eventId = mediaId(data.eventId), db = getFirestore();
-  return runAccessTransaction(db, async tx => {
+  return runAccessTransaction(db, async (_tx, read) => {
     await freshIdentity(request.auth);
-    const event = (await tx.get(db.doc('events/' + eventId))).data();
+    const event = (await read(db.doc('events/' + eventId))).data();
     assertEventOperational(event);
     if (!Number.isSafeInteger(event.revision) || (event.revision as number) < 1) throw new HttpsError('failed-precondition', 'Neplatná revize akce.');
     return { eventId, revision: event.revision as number, preferences: normalizeShowPreferences(event.showPreferences) };
@@ -22,9 +22,9 @@ export const configureEventShow = securedOnCall('configureEventShow', options, a
   const data = mediaInput(request.data, ['eventId', 'expectedRevision', 'preferences']);
   const eventId = mediaId(data.eventId), preferences = requestedShowPreferences(data.preferences), db = getFirestore();
   if (!Number.isSafeInteger(data.expectedRevision) || (data.expectedRevision as number) < 1) throw new HttpsError('invalid-argument', 'Chybí revize akce.');
-  return runAccessTransaction(db, async tx => {
+  return runAccessTransaction(db, async (tx, read) => {
     await freshIdentity(request.auth);
-    const ref = db.doc('events/' + eventId), event = (await tx.get(ref)).data();
+    const ref = db.doc('events/' + eventId), event = (await read(ref)).data();
     assertEventOperational(event);
     if (event.revision !== data.expectedRevision) throw new HttpsError('aborted', 'Akce se změnila. Načtěte nastavení znovu.');
     const previous = normalizeShowPreferences(event.showPreferences), bindings: ShowAudioBindings = {};

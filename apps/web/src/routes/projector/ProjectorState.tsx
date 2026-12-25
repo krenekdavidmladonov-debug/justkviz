@@ -38,29 +38,10 @@ export function ProjectorState({ state, liveEventsEnabled = true, onMediaFinishe
       mediaGeneration={state.mediaGeneration}
       introGeneration={state.introGeneration}
       onMediaFinished={onMediaFinished}
-      onMediaPlaybackState={(generation, playbackState) => onMediaPlaybackState(generation, playbackState)}
+      onMediaPlaybackState={onMediaPlaybackState}
       onMediaDiagnostic={onMediaDiagnostic}
       onMediaTiming={onMediaTiming}
-      slide={{
-        ...(state.mediaPlaybackMode === undefined ? {} : { mediaPlaybackMode: state.mediaPlaybackMode }),
-        ...(state.design === undefined ? {} : { design: state.design }),
-        ...(state.roundNumber === undefined ? {} : { roundNumber: state.roundNumber }),
-        ...(state.roundTitle === undefined ? {} : { roundTitle: state.roundTitle }),
-        kind: state.slideKind ?? 'legacy', title: state.title ?? '', text: state.text ?? '',
-        options: state.options, media: state.media, presentation: state.presentation,
-        ...(state.questionNumber === undefined ? {} : { questionNumber: state.questionNumber }),
-        ...(state.questionCount === undefined ? {} : { questionCount: state.questionCount }),
-        ...(state.backgroundImage === undefined ? {} : { backgroundImage: state.backgroundImage }),
-        ...(state.questionImage === undefined ? {} : { questionImage: state.questionImage }),
-        ...(state.imageLayout === undefined ? {} : { imageLayout: state.imageLayout }),
-        ...(state.answerExplanation === undefined ? {} : { answerExplanation: state.answerExplanation }),
-        ...(state.answerImage === undefined ? {} : { answerImage: state.answerImage }),
-        ...(state.mediaSource === undefined ? {} : { mediaSource: state.mediaSource }),
-        ...(state.backgroundOverlay === undefined ? {} : { backgroundOverlay: state.backgroundOverlay }),
-        ...(state.clipStartSeconds === undefined ? {} : { clipStartSeconds: state.clipStartSeconds }),
-        ...(state.clipEndSeconds === undefined ? {} : { clipEndSeconds: state.clipEndSeconds }),
-        ...(state.revealedAnswer === undefined ? {} : { revealedAnswer: state.revealedAnswer }),
-      }}
+      slide={{ ...state, kind: state.slideKind ?? 'legacy', title: state.title ?? '', text: state.text ?? '' }}
     />
     </ShowModeRenderer>
   );

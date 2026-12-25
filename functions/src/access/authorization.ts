@@ -1,7 +1,7 @@
 import { isCallableWarmup, warmupResponse } from '../warmup/ping.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { getAuth } from 'firebase-admin/auth';
-import { getFirestore, type Firestore, type Transaction } from 'firebase-admin/firestore';
+import { getFirestore, type DocumentReference, type DocumentSnapshot, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import { HttpsError, onCall, type CallableOptions, type CallableRequest } from 'firebase-functions/v2/https';
 import { eventDisposition, hasPermission, scopeAllows, type Membership, type Permission } from '@filmovy-kviz/quiz-domain';
 import { assertEventOperational, assertEventReadable, isCompletedEventHide } from '../events/guards.js';
@@ -31,21 +31,26 @@ export async function freshIdentity(auth: AuthIdentity) {
   if (Number(auth?.token.auth_time) < validAfter) throw new HttpsError('unauthenticated', 'Přihlaste se znovu.');
   return user;
 }
-export async function membership(auth: AuthIdentity, tx?: Transaction): Promise<Membership> {
-  const { uid } = identity(auth);
-  const ref = getFirestore().doc(`memberships/${uid}`);
-  const snapshot = tx ? await tx.get(ref) : await ref.get();
+function checkedMember(auth: AuthIdentity, snapshot: DocumentSnapshot, required: readonly Permission[]) {
   const member = snapshot.data() as Membership | undefined;
-  if (!member || member.uid !== uid || member.status !== 'active' || !Array.isArray(member.permissions)
+  if (!member || member.uid !== auth?.uid || member.status !== 'active' || !Array.isArray(member.permissions)
     || auth?.token.email_verified !== true || !Number.isFinite(Number(auth.token.auth_time))
     || Number(auth.token.auth_time) <= member.sessionValidAfter) {
     throw new HttpsError('permission-denied', 'Přístup není aktivní. Přihlaste se znovu nebo kontaktujte správce.');
   }
+  if (!required.every(p => hasPermission(member, p))) throw new HttpsError('permission-denied', 'K této činnosti nemáte oprávnění.');
   return member;
 }
+export function assertScope(member: Membership, resource: Resource, createdBy: unknown) {
+  const scope = resource.kind === 'quiz' ? member.quizzes : member.events;
+  if (!scopeAllows(scope, resource.id, member.uid, createdBy)) throw new HttpsError('permission-denied', 'K tomuto obsahu nemáte přístup.');
+}
+export async function membership(auth: AuthIdentity, tx?: Transaction, required: readonly Permission[] = []): Promise<Membership> {
+  const ref = getFirestore().doc(`memberships/${identity(auth).uid}`);
+  return checkedMember(auth, tx ? await tx.get(ref) : await ref.get(), required);
+}
 export async function authorize(auth: AuthIdentity, required: readonly Permission[], resource?: Resource, tx?: Transaction) {
-  const member = await membership(auth, tx);
-  if (!required.every(p => hasPermission(member, p))) throw new HttpsError('permission-denied', 'K této činnosti nemáte oprávnění.');
+  const member = await membership(auth, tx, required);
   if (resource) {
     const scope = resource.kind === 'quiz' ? member.quizzes : member.events;
     let createdBy: unknown;
@@ -57,7 +62,7 @@ export async function authorize(auth: AuthIdentity, required: readonly Permissio
         createdBy = (tx ? await tx.get(tombstone) : await tombstone.get()).data()?.createdBy;
       }
     }
-    if (!scopeAllows(scope, resource.id, member.uid, createdBy)) throw new HttpsError('permission-denied', 'K tomuto obsahu nemáte přístup.');
+    assertScope(member, resource, createdBy);
   }
   return member;
 }
@@ -72,14 +77,23 @@ const live = ['createLiveSession', 'endLiveSession', 'finishMedia', 'goToSlide',
 const eventLive = ['createEventLiveSession', 'previewInterimResults', 'controlInterimResults', 'previewFinalResults', 'controlFinalReveal', 'configureEventShow', 'readEventShowPreferences'];
 const email = ['previewEventTeamMessage', 'createEventTeamMessage', 'listEventTeamMessages', 'getEventTeamMessage'];
 /** Every legacy staff callable is enumerated here; unknown names fail closed. */
-export async function authorizeOperation(name: string, request: CallableRequest, tx?: Transaction): Promise<Membership> {
+export async function authorizeOperation(name: string, request: CallableRequest, tx?: Transaction, checked?: Map<string, DocumentSnapshot>): Promise<Membership> {
+  async function read(ref: DocumentReference) {
+    const snapshot = tx ? await tx.get(ref) : await ref.get();
+    checked?.set(ref.path, snapshot);
+    return snapshot.data();
+  }
   const data = request.data as Record<string, unknown> | undefined;
   const quiz = (): Resource => ({ kind: 'quiz', id: resourceId(data?.quizId) });
   const event = (): Resource => ({ kind: 'event', id: resourceId(data?.eventId) });
   const activeQuiz = async (required: readonly Permission[]) => {
-    const resource = quiz(), member = await authorize(request.auth, required, resource, tx);
-    const ref = getFirestore().doc(`quizzes/${resource.id}`);
-    assertQuizActive((tx ? await tx.get(ref) : await ref.get()).data());
+    const resource = quiz(), db = getFirestore(), ref = db.doc(`quizzes/${resource.id}`);
+    const [profile, quizDoc] = await (tx ?? db).getAll(db.doc(`memberships/${identity(request.auth).uid}`), ref);
+    const member = checkedMember(request.auth, profile!, required);
+    const stored = quizDoc!.data();
+    assertScope(member, resource, stored?.createdBy);
+    assertQuizActive(stored);
+    checked?.set(ref.path, quizDoc!);
     return member;
   };
   if (name === 'trashQuiz' || name === 'restoreQuiz') return authorize(request.auth, ['quiz.read', 'quiz.delete'], quiz(), tx);
@@ -92,7 +106,7 @@ export async function authorizeOperation(name: string, request: CallableRequest,
     const resource = event();
     await authorize(request.auth, ['event.read'], resource, tx);
     const ref = getFirestore().doc(`events/${resource.id}`);
-    const stored = (tx ? await tx.get(ref) : await ref.get()).data();
+    const stored = await read(ref);
     if (stored && 'contactRetention' in stored && email.includes(name)) throw new HttpsError('failed-precondition', 'E-mailové podklady už nejsou dostupné.');
     if (!(stored && name === 'configureEventRegistration' && isCompletedEventHide(stored, data))) assertEventOperational(stored);
   }
@@ -128,12 +142,12 @@ export async function authorizeOperation(name: string, request: CallableRequest,
   if (live.includes(name)) {
     if (name === 'createLiveSession') return activeQuiz(['quiz.read', 'event.live']);
     const ref = getFirestore().doc(`sessions/${resourceId(data?.sessionId)}`);
-    const session = (tx ? await tx.get(ref) : await ref.get()).data();
+    const session = await read(ref);
     if (!session) throw new HttpsError('permission-denied', 'Moderování není dostupné.');
     const eventBound = typeof session.eventId === 'string';
     if (eventBound && tx) {
       const eventRef = getFirestore().doc(`events/${resourceId(session.eventId)}`);
-      const event = (await tx.get(eventRef)).data();
+      const event = await read(eventRef);
       const replayedCompletion = name === 'endLiveSession' && data?.completeEvent === true && session.status === 'ended' && event?.lifecycleStatus === 'completed' && eventDisposition(event) === 'active';
       if (!replayedCompletion) assertEventOperational(event);
     }
@@ -151,6 +165,20 @@ export function securedOnCall<T>(name: string, options: CallableOptions, handler
     // The singleton ping has a separate transport response; ordinary calls retain their handler contract.
     if (isCallableWarmup(name, request.data)) return warmupResponse() as T;
     await freshIdentity(request.auth);
+    const data = request.data as Record<string, unknown> | undefined;
+    if (data?.warmup === true && (name === 'goToSlide' || name === 'updateQuizSlide')) {
+      // Before a session exists, apply the same scope check as the corresponding launch.
+      const scope = name === 'updateQuizSlide' || Object.hasOwn(data, 'quizId') ? 'quizId'
+        : Object.hasOwn(data, 'eventId') ? 'eventId' : 'sessionId';
+      if (Object.getPrototypeOf(data) !== Object.prototype || !Object.hasOwn(data, scope)
+        || !Object.hasOwn(data, 'warmup') || Reflect.ownKeys(data).length !== 2) {
+        throw new HttpsError('invalid-argument', 'Neplatný požadavek na přípravu.');
+      }
+      const policy = name === 'updateQuizSlide' || scope === 'sessionId' ? name
+        : scope === 'quizId' ? 'createLiveSession' : 'createEventLiveSession';
+      await authorizeOperation(policy, request);
+      return warmupResponse() as T;
+    }
     const member = await authorizeOperation(name, request);
     return context.run({ name, request, member }, async () => {
       const result = await handler(request);
@@ -159,12 +187,14 @@ export function securedOnCall<T>(name: string, options: CallableOptions, handler
     });
   });
 }
-/** Reading authority in the same transaction makes revocation conflict with a delayed write. */
-export function runAccessTransaction<T>(db: Firestore, handler: (tx: Transaction) => Promise<T>): Promise<T> {
+export type AccessRead = (ref: DocumentReference) => Promise<DocumentSnapshot>;
+/** Only reuse snapshots read by authorization in this attempt. Firestore may retry the callback. */
+export function runAccessTransaction<T>(db: Firestore, handler: (tx: Transaction, read: AccessRead) => Promise<T>): Promise<T> {
   return db.runTransaction(async tx => {
     const current = context.getStore();
-    if (current) current.member = await authorizeOperation(current.name, current.request, tx);
-    return handler(tx);
+    const checked = new Map<string, DocumentSnapshot>();
+    if (current) current.member = await authorizeOperation(current.name, current.request, tx, checked);
+    return handler(tx, async ref => checked.get(ref.path) ?? tx.get(ref));
   });
 }
 export function grantCreatedResource(tx: Transaction, kind: 'quiz' | 'event', id: string) {

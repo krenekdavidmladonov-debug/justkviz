@@ -45,9 +45,18 @@ describe('owned media contract', () => {
   });
   test('binding rejects cross-quiz, unresolved, wrong kind and conflicting roles across slides', async () => {
     let data: Record<string,unknown> = {quizId:'quiz-1',status:'ready',generation:'123',kind:'image',contentType:'image/png',size:20};
-    const tx={get:()=>Promise.resolve({data:()=>data})} as unknown as Parameters<typeof assertQuizAssets>[0], db={doc:(path:string)=>path} as unknown as Parameters<typeof assertQuizAssets>[1];
+    const second = 'b'.repeat(64);
+    let missing = false;
+    const getAll = vi.fn((...paths: string[]) => Promise.resolve(paths.map(path => ({
+      id: path.split('/').at(-1), data: () => missing && path.endsWith(second) ? undefined : data,
+    }))));
+    const tx={getAll} as unknown as Parameters<typeof assertQuizAssets>[0], db={doc:(path:string)=>path} as unknown as Parameters<typeof assertQuizAssets>[1];
     const bind=(slides:Record<string,unknown>[])=>assertQuizAssets(tx,db,'quiz-1',slides);
-    await expect(bind([{kind:'image',questionImage:reference,answerImage:reference,backgroundImage:reference}])).resolves.toBeUndefined();
+    const two = [{kind:'image', questionImage:reference, answerImage:reference, backgroundImage:quizAssetReference('quiz-1',second)}];
+    await expect(bind(two)).resolves.toBeUndefined();
+    expect(getAll).toHaveBeenCalledExactlyOnceWith('quizzes/quiz-1/mediaAssets/' + 'a'.repeat(64), 'quizzes/quiz-1/mediaAssets/' + second);
+    missing = true;
+    await expect(bind(two)).rejects.toMatchObject({code:'failed-precondition'});
     await expect(bind([{kind:'image',questionImage:reference},{kind:'audio',mediaSource:reference}])).rejects.toMatchObject({code:'invalid-argument'});
     for(const slide of [{kind:'audio',questionImage:reference,mediaSource:reference},{kind:'image',questionImage:reference.replace('quiz-1','quiz-2')}]) await expect(bind([slide])).rejects.toMatchObject({code:'invalid-argument'});
     data={...data,status:'uploading'};await expect(bind([{kind:'image',questionImage:reference}])).rejects.toMatchObject({code:'failed-precondition'});
@@ -82,6 +91,17 @@ test('public lookahead selects only the next three visible prompt slides and exc
   expect(publicMediaAllowed({ ...publication, status: 'ended' }, image('c'), 'image')).toBe(false);
 });
 
+
+test('lookahead prefers the first round header over intro fallback even if the intro comes first', () => {
+  const image = (letter: string) => 'quiz-asset:quiz-1/' + letter.repeat(64);
+  const headers = ['intro', 'round', 'round'].map((kind, index) => ({
+    id: 'header-' + index,
+    data: { position: index + 1, roundId: 'r1', kind, design: { backgroundImage: image(['a', 'b', 'c'][index]!) } },
+  }));
+  const question = { id: 'q1', data: { position: 4, roundId: 'r1', kind: 'question' } };
+  expect(upcomingPromptImages('quiz-1', {}, [...headers, question], 3)).toEqual([image('b')]);
+  expect(upcomingPromptImages('quiz-1', {}, [headers[0]!, question], 3)).toEqual([image('a')]);
+});
 
 test('legacy answer-role and explicit answer designs exclude shared prompt references across the whole source', () => {
   const image = (letter: string) => 'quiz-asset:quiz-1/' + letter.repeat(64);

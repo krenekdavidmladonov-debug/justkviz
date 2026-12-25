@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { starterSlides } from '../functions/src/editor/starter';
 import { describe, expect, test } from 'vitest';
 
@@ -6,10 +7,11 @@ import { QuizEditorError } from '../functions/src/editor/errors';
 import {
   applyKnownSlideUpdate,
   assertRevision,
+  changedSlides,
   hasQuizScopedMedia,
   mergeEditorMedia,
   quizCreationIdentity,
-  sortedSlides,
+  assertSlideOrder,
 } from '../functions/src/editor/model';
 import { requestedQuizCreation, validateSlideInput } from '../functions/src/editor/validation';
 import { requestedPreflightRepair } from '../functions/src/editor/repair';
@@ -17,6 +19,9 @@ import { validateQuizMetadata, validateSlideDesign, validatePrintTemplate } from
 import { mergeStoredResultTemplates, validateExistingRoundHeaderTarget } from '../functions/src/editor/model';
 import { normalizeSlideDesign, resolveSlideDesign, visibleSlidePosition, normalizePrintTemplate, mergeStoredPrintTemplate, resolveLegacySlideAppearance } from '../packages/quiz-domain/src/index';
 import { slideView } from '../functions/src/access/slide-view';
+
+const requireFromFunctions = createRequire(new URL('../functions/package.json', import.meta.url));
+const { FieldValue } = requireFromFunctions('firebase-admin/firestore') as { FieldValue: { delete(): unknown } };
 
 function slideInput(overrides: Record<string, unknown> = {}) {
   return {
@@ -139,6 +144,25 @@ describe('bounded slide design authoring', () => {
 });
 
 describe('quiz editor lossless model', () => {
+  test('only new or changed slide documents need a write after normalization', () => {
+    const stored = Array.from({ length: 62 }, (_, i) => ({
+      id: String(i), data: { position: i + 1, text: 'Original', options: ['A'], legacy: { keep: true } },
+    }));
+    const next = structuredClone(stored);
+    next[20]!.data.text = 'Edited';
+    expect(changedSlides(stored, next).map(s => s.id)).toEqual(['20']);
+    next[0]!.data.options = ['Updated agenda'];
+    next[1]!.data.position = 63;
+    next[2]!.data.legacy.keep = false;
+    next.push({ id: 'new', data: { ...stored[1]!.data } });
+    const writes = changedSlides(stored, next);
+    expect(writes.map(s => s.id)).toEqual(['0', '1', '2', '20', 'new']);
+    expect(writes[1]).toEqual({ id: '1', data: { position: 63 }, update: true });
+    expect(writes.at(-1)).toEqual({ ...next.at(-1), update: false });
+    const stale = [{ id: '0', data: { ...stored[0]!.data, questionNumber: 1 } }];
+    expect(changedSlides(stale, [stored[0]!])).toEqual([{ id: '0', data: { questionNumber: FieldValue.delete() }, update: true }]);
+  });
+
   test.each([
     { kind: 'audio', source: 'https://example.test/audio.mp3' },
     { kind: 'video', source: 'https://example.test/video.mp4' },
@@ -348,7 +372,7 @@ describe('quiz editor lossless model', () => {
     expect(() => validateSlideInput(slideInput({
       media: [{ role: 'answer', kind: 'image', source: 'javascript:alert(1)' }],
     }))).toThrow('http');
-    expect(() => sortedSlides([
+    expect(() => assertSlideOrder([
       { id: 'a', data: { position: 1 } }, { id: 'b', data: { position: 3 } },
     ])).toThrow('contiguous');
   });

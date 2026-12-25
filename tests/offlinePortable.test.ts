@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { portableAssetDelivery } from '../functions/src/offline/portable';
 import type { PortableBackup } from '../packages/quiz-domain/src/portable';
 import { writeZip, warnings } from '../apps/web/src/features/offline/portableZip';
+import { restore } from '../apps/web/src/features/offline/PortableScores';
 import { readResults } from '../apps/web/src/features/offline/portableResults';
 
 vi.mock('../apps/web/src/services/firebase/auth', () => ({ getFirebaseAuth: () => ({
@@ -16,6 +17,19 @@ function backup(): PortableBackup {
     teams: [], scores: [], slides: [], rounds: [], cues: [], results: { interim: [], final: [] },
     media: [{ index: 0, kind: 'video', positions: [2, 3] }] };
 }
+
+test('keeps unsaved offline scores when a different tab writes the same revision', () => {
+  const score = { roundId: 'r', teamId: 'a', revision: 0, halfPoints: null };
+  const data = { ...backup(), paths: [], scores: [score, { ...score, teamId: 'b' }] };
+  const local = { ...score, revision: 1, halfPoints: 2 };
+  const pending = { entries: [local, data.scores[1]!], pending: data.scores };
+  const other = { ...local, teamId: 'b', halfPoints: 0 };
+  const read = vi.fn().mockReturnValueOnce(JSON.stringify([score, other])).mockReturnValue(JSON.stringify([{ ...local, halfPoints: 0 }, other]));
+  vi.stubGlobal('localStorage', { getItem: read });
+  const merged = restore(data, pending);
+  expect(merged.entries).toEqual([local, other]);
+  expect(restore(data, merged)).toMatchObject({ conflict: true, entries: [local, other] });
+});
 
 const limited = (status = 429, hint = 'default') => new Response(null, {
   status, headers: { 'X-JustKviz-Source-Retry': hint },

@@ -18,8 +18,6 @@ import {
 } from 'firebase/auth';
 
 import { getFirebaseAuth } from '../services/firebase/auth';
-import { doc, onSnapshot } from 'firebase/firestore';
-import { getFirebaseFirestore } from '../services/firebase/firestore';
 import type { Membership, Permission } from '@filmovy-kviz/quiz-domain';
 import { invalidatePrivateAccess } from '../features/access/api';
 import { waitForSignInWindow } from './sessionRevocation';
@@ -58,6 +56,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
 
       const unsubscribe = onIdTokenChanged(auth, (user) => {
         const attempt = ++generation;
+        const current = () => active && attempt === generation;
         stopMembership?.();
         if (identityKey.current !== (user?.uid ?? null)) {
           invalidatePrivateAccess(); accessKey.current = ''; identityKey.current = user?.uid ?? null;
@@ -67,18 +66,17 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         void (async () => {
           try {
             const tokenResult = user ? await getIdTokenResult(user) : null;
-
-            if (!active || attempt !== generation) {
-              return;
-            }
-
-            setCurrentUser(user);
+            if (!current()) return;
             setInitializationError(null);
             if (!user || !tokenResult?.claims.email_verified) {
               invalidatePrivateAccess(); accessKey.current = ''; setMember(null); setRole(null); setLoading(false); return;
             }
+            const [{ doc, onSnapshot }, { getFirebaseFirestore }] = await Promise.all([
+              import('firebase/firestore'), import('../services/firebase/firestore'),
+            ]);
+            if (!current()) return;
             stopMembership = onSnapshot(doc(getFirebaseFirestore(), 'memberships', user.uid), { includeMetadataChanges: true }, snapshot => {
-              if (!active || attempt !== generation || snapshot.metadata.fromCache) return;
+              if (!current() || snapshot.metadata.fromCache) return;
               const next = snapshot.exists() ? snapshot.data() as Membership : null;
               const valid = next?.status === 'active' && Number(tokenResult.claims.auth_time) > next.sessionValidAfter ? next : null;
               const key = `${user.uid}:${valid?.version ?? 0}:${valid?.status ?? 'none'}`;
@@ -87,18 +85,17 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
               setRole(valid ? (valid.permissions.includes('quiz.edit') || valid.permissions.includes('event.manage') ? 'admin' : 'moderator') : null);
               setLoading(false);
             }, () => {
-              if (!active || attempt !== generation) return;
+              if (!current()) return;
               invalidatePrivateAccess(); setMember(null); setRole(null); setLoading(false);
             });
           } catch {
-            if (active && attempt === generation) {
-              invalidatePrivateAccess();
-              setCurrentUser(null);
-              setMember(null);
-              setRole(null);
-              setInitializationError('Nepodařilo se ověřit přihlašovací údaje. Zkuste to znovu.');
-            }
-            if (active && attempt === generation) setLoading(false);
+            if (!current()) return;
+            invalidatePrivateAccess();
+            setCurrentUser(null);
+            setMember(null);
+            setRole(null);
+            setInitializationError('Nepodařilo se ověřit přihlašovací údaje. Zkuste to znovu.');
+            setLoading(false);
           }
         })();
       });

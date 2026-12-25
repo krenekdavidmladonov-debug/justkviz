@@ -114,26 +114,17 @@ function playbackMode(value: unknown): Pick<LiveControlState, 'mediaPlaybackMode
   return value === 'original' || value === 'answer' ? { mediaPlaybackMode: value } : {};
 }
 
-export function mapLiveControlState(id: string, data: DocumentData): LiveControlState {
+// Shared fields are allowlisted. Private notes, correct answers and raw media stay in the moderator mapper.
+function sessionFields(id: string, data: DocumentData) {
   return {
     ...playbackMode(data.mediaPlaybackMode),
-    ...(data.showPreferences === undefined ? {} : { showPreferences: normalizeShowPreferences(data.showPreferences) }),
     ...(data.showCue === undefined ? {} : { showCue: parseShowCue(data.showCue) }),
     sessionId: id,
-    quizId: requiredString(data, 'quizId'),
-    ...(typeof data.eventId === 'string' ? { eventId: data.eventId } : {}),
-    ...(typeof data.snapshotId === 'string' ? { snapshotId: data.snapshotId } : {}),
-    ...(object(data.finalReveal) ? { finalReveal: data.finalReveal as NonNullable<LiveControlState["finalReveal"]> } : {}),
-    ...(object(data.interimResults) ? { interimResults: data.interimResults as NonNullable<LiveControlState['interimResults']> } : {}),
     quizTitle: requiredString(data, 'quizTitle'),
-    slideCount: requiredNumber(data, 'slideCount'),
     status: status(data),
-    currentSlidePosition: requiredNumber(data, 'currentSlidePosition'),
-    ...(optionalString(data, 'currentSlideId') === undefined ? {} : { currentSlideId: optionalString(data, 'currentSlideId') }),
     answerRevealed: data.answerRevealed === true,
     presentationMode: presentationMode(data),
     ...(optionalNumber(data, 'recapQuestionPosition') === undefined ? {} : { recapQuestionPosition: optionalNumber(data, 'recapQuestionPosition') }),
-    ...(optionalString(data, 'recapQuestionId') === undefined ? {} : { recapQuestionId: optionalString(data, 'recapQuestionId') }),
     mediaCommand: mediaCommand(data),
     mediaPlaybackState: mediaPlaybackState(data),
     mediaGeneration: optionalNumber(data, 'mediaGeneration') ?? 0,
@@ -142,27 +133,14 @@ export function mapLiveControlState(id: string, data: DocumentData): LiveControl
   };
 }
 
-export function mapLiveControlSlide(id: string, data: DocumentData): LiveControlSlide {
-  const answerClip = parseAnswerYoutubeClip(data.answerYoutubeClip);
+function slideFields(data: DocumentData) {
   return {
-    ...(answerClip ? { answerYoutubeClip: answerClip } : {}),
-    ...(optionalString(data, 'originalMediaSource') === undefined ? {} : { originalMediaSource: optionalString(data, 'originalMediaSource') }),
-    ...(data.hidden === true ? { hidden: true } : {}),
     ...(object(data.design) ? { design: normalizeSlideDesign(data.design) } : {}),
-    ...(object(data.answerDesign) ? { answerDesign: normalizeSlideDesign(data.answerDesign) } : {}),
-    id,
-    position: requiredNumber(data, 'position'),
-    kind: requiredString(data, 'kind'),
-    isQuestion: data.isQuestion === true,
-    ...(optionalString(data, 'roundId') === undefined ? {} : { roundId: optionalString(data, 'roundId') }),
     ...(optionalString(data, 'roundTitle') === undefined ? {} : { roundTitle: optionalString(data, 'roundTitle') }),
     ...(Number.isSafeInteger(data.roundNumber) && (data.roundNumber as number) > 0 ? { roundNumber: data.roundNumber as number } : {}),
     ...(optionalNumber(data, 'questionNumber') === undefined ? {} : { questionNumber: optionalNumber(data, 'questionNumber') }),
     ...(optionalNumber(data, 'questionCount') === undefined ? {} : { questionCount: optionalNumber(data, 'questionCount') }),
-    title: optionalString(data, 'title') ?? '',
-    text: optionalString(data, 'text') ?? '',
     options: stringArray(data.options),
-    media: media(data.media),
     presentation: presentation(data.presentation),
     ...(optionalString(data, 'backgroundImage') === undefined ? {} : { backgroundImage: optionalString(data, 'backgroundImage') }),
     ...(optionalString(data, 'questionImage') === undefined ? {} : { questionImage: optionalString(data, 'questionImage') }),
@@ -173,6 +151,41 @@ export function mapLiveControlSlide(id: string, data: DocumentData): LiveControl
     ...(optionalNumber(data, 'backgroundOverlay') === undefined ? {} : { backgroundOverlay: optionalNumber(data, 'backgroundOverlay') }),
     ...(optionalNumber(data, 'clipStartSeconds') === undefined ? {} : { clipStartSeconds: optionalNumber(data, 'clipStartSeconds') }),
     ...(optionalNumber(data, 'clipEndSeconds') === undefined ? {} : { clipEndSeconds: optionalNumber(data, 'clipEndSeconds') }),
+  };
+}
+
+export function mapLiveControlState(id: string, data: DocumentData): LiveControlState {
+  return {
+    ...sessionFields(id, data),
+    ...(data.showPreferences === undefined ? {} : { showPreferences: normalizeShowPreferences(data.showPreferences) }),
+    quizId: requiredString(data, 'quizId'),
+    ...(typeof data.eventId === 'string' ? { eventId: data.eventId } : {}),
+    ...(typeof data.snapshotId === 'string' ? { snapshotId: data.snapshotId } : {}),
+    ...(object(data.finalReveal) ? { finalReveal: data.finalReveal as NonNullable<LiveControlState["finalReveal"]> } : {}),
+    ...(object(data.interimResults) ? { interimResults: data.interimResults as NonNullable<LiveControlState['interimResults']> } : {}),
+    slideCount: requiredNumber(data, 'slideCount'),
+    currentSlidePosition: requiredNumber(data, 'currentSlidePosition'),
+    ...(optionalString(data, 'currentSlideId') === undefined ? {} : { currentSlideId: optionalString(data, 'currentSlideId') }),
+    ...(optionalString(data, 'recapQuestionId') === undefined ? {} : { recapQuestionId: optionalString(data, 'recapQuestionId') }),
+  };
+}
+
+export function mapLiveControlSlide(id: string, data: DocumentData): LiveControlSlide {
+  const answerClip = parseAnswerYoutubeClip(data.answerYoutubeClip);
+  return {
+    ...(answerClip ? { answerYoutubeClip: answerClip } : {}),
+    ...(optionalString(data, 'originalMediaSource') === undefined ? {} : { originalMediaSource: optionalString(data, 'originalMediaSource') }),
+    ...(data.hidden === true ? { hidden: true } : {}),
+    ...slideFields(data),
+    ...(object(data.answerDesign) ? { answerDesign: normalizeSlideDesign(data.answerDesign) } : {}),
+    id,
+    position: requiredNumber(data, 'position'),
+    kind: requiredString(data, 'kind'),
+    isQuestion: data.isQuestion === true,
+    ...(optionalString(data, 'roundId') === undefined ? {} : { roundId: optionalString(data, 'roundId') }),
+    title: optionalString(data, 'title') ?? '',
+    text: optionalString(data, 'text') ?? '',
+    media: media(data.media),
     ...(optionalString(data, 'correctAnswer') === undefined ? {} : { correctAnswer: optionalString(data, 'correctAnswer') }),
     ...(optionalString(data, 'moderatorNote') === undefined ? {} : { moderatorNote: optionalString(data, 'moderatorNote') }),
   };
@@ -184,46 +197,19 @@ export function mapPublicLiveState(id: string, data: DocumentData): PublicLiveSt
   if (data.finalReveal && data.interimResults) throw new Error("Conflicting result presentation.");
   const mapped: PublicLiveState = {
     ...(data.upcomingImages === undefined ? {} : { upcomingImages: data.upcomingImages as string[] }),
-    ...playbackMode(data.mediaPlaybackMode),
-    ...(data.showCue === undefined ? {} : { showCue: parseShowCue(data.showCue) }),
+    ...sessionFields(id, data),
     ...(data.interimBackdrop === undefined ? {} : { interimBackdrop: parseInterimBackdrop(data.interimBackdrop) }),
-    ...(object(data.design) ? { design: normalizeSlideDesign(data.design) } : {}),
-    ...(Number.isSafeInteger(data.roundNumber) && (data.roundNumber as number) > 0 ? { roundNumber: data.roundNumber as number } : {}),
-    ...(optionalString(data, 'roundTitle') === undefined ? {} : { roundTitle: optionalString(data, 'roundTitle') }),
+    ...slideFields(data),
     ...(optionalString(data, 'subtitle') === undefined ? {} : { subtitle: optionalString(data, 'subtitle') }),
-    sessionId: id,
     ...(data.finalReveal === undefined ? {} : { finalReveal: parseFinalPage(data.finalReveal) }),
-    quizTitle: requiredString(data, 'quizTitle'),
-    status: status(data),
     slidePosition: requiredNumber(data, 'slidePosition'),
     ...(data.interimResults === undefined ? {} : { interimResults: parseResultPage(data.interimResults) }),
     ...(optionalString(data, 'slideKind') === undefined ? {} : { slideKind: optionalString(data, 'slideKind') }),
     ...(optionalString(data, 'title') === undefined ? {} : { title: optionalString(data, 'title') }),
     ...(optionalString(data, 'text') === undefined ? {} : { text: optionalString(data, 'text') }),
-    options: stringArray(data.options),
     media: publicMedia(data.media),
-    presentation: presentation(data.presentation),
-    presentationMode: presentationMode(data),
     renderMode: renderMode(data),
-    mediaCommand: mediaCommand(data),
-    mediaPlaybackState: mediaPlaybackState(data),
-    mediaGeneration: optionalNumber(data, 'mediaGeneration') ?? 0,
-    introGeneration: optionalNumber(data, 'introGeneration') ?? 0,
-    ...(optionalNumber(data, 'questionNumber') === undefined ? {} : { questionNumber: optionalNumber(data, 'questionNumber') }),
-    ...(optionalNumber(data, 'questionCount') === undefined ? {} : { questionCount: optionalNumber(data, 'questionCount') }),
-    ...(optionalString(data, 'backgroundImage') === undefined ? {} : { backgroundImage: optionalString(data, 'backgroundImage') }),
-    ...(optionalString(data, 'questionImage') === undefined ? {} : { questionImage: optionalString(data, 'questionImage') }),
-    ...(optionalString(data, 'mediaSource') === undefined ? {} : { mediaSource: optionalString(data, 'mediaSource') }),
-    ...(optionalNumber(data, 'backgroundOverlay') === undefined ? {} : { backgroundOverlay: optionalNumber(data, 'backgroundOverlay') }),
-    ...(optionalNumber(data, 'clipStartSeconds') === undefined ? {} : { clipStartSeconds: optionalNumber(data, 'clipStartSeconds') }),
-    ...(optionalNumber(data, 'clipEndSeconds') === undefined ? {} : { clipEndSeconds: optionalNumber(data, 'clipEndSeconds') }),
-    answerRevealed: data.answerRevealed === true,
     ...(optionalString(data, 'revealedAnswer') === undefined ? {} : { revealedAnswer: optionalString(data, 'revealedAnswer') }),
-    ...(optionalString(data, 'imageLayout') === undefined ? {} : { imageLayout: optionalString(data, 'imageLayout') }),
-    ...(optionalString(data, 'answerExplanation') === undefined ? {} : { answerExplanation: optionalString(data, 'answerExplanation') }),
-    ...(optionalString(data, 'answerImage') === undefined ? {} : { answerImage: optionalString(data, 'answerImage') }),
-    ...(optionalNumber(data, 'recapQuestionPosition') === undefined ? {} : { recapQuestionPosition: optionalNumber(data, 'recapQuestionPosition') }),
-    revision: requiredNumber(data, 'revision'),
   };
   // New result payloads are a strict public boundary; do not silently drop private
   // extras or normalize malformed server publications into apparently safe data.

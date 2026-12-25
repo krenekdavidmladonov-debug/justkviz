@@ -19,10 +19,27 @@ interface RegistrationEvent extends EventTiming {
 }
 const millis = (value: Date | number) => value instanceof Date ? value.getTime() : value;
 const validDate = (value?: Date): value is Date => value instanceof Date && Number.isFinite(value.getTime());
-function calendarDay(date: Date, timeZone = 'Europe/Prague'): number {
-  let parts: Intl.DateTimeFormatPart[];
-  try { parts = new Intl.DateTimeFormat('en', { timeZone, year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(date); }
-  catch { parts = new Intl.DateTimeFormat('en', { timeZone: 'Europe/Prague', year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(date); }
+export const lifecycleLabels: Record<EventLifecycleStatus, string> = {
+  draft: 'Koncept', scheduled: 'Naplánováno', ready: 'Připraveno', live: 'Probíhá',
+  finalizing: 'Uzavírání', completed: 'Dokončeno', cancelled: 'Zrušeno', archived: 'Archivováno',
+};
+
+function eventFormatter(options: Intl.DateTimeFormatOptions, locale = 'cs-CZ') {
+  const prague = new Intl.DateTimeFormat(locale, { ...options, timeZone: 'Europe/Prague' });
+  return (timeZone?: string) => {
+    if (timeZone === undefined || timeZone === 'Europe/Prague') return prague;
+    try { return new Intl.DateTimeFormat(locale, { ...options, timeZone }); }
+    catch { return prague; }
+  };
+}
+const calendar = eventFormatter({ year: 'numeric', month: 'numeric', day: 'numeric' }, 'en');
+const dateOnly = eventFormatter({ dateStyle: 'medium' });
+const dateTime = eventFormatter({ dateStyle: 'medium', timeStyle: 'short' });
+export const eventDay = eventFormatter({ day: 'numeric' });
+export const eventMonth = eventFormatter({ month: 'short' });
+
+function calendarDay(date: Date, timeZone?: string): number {
+  const parts = calendar(timeZone).formatToParts(date);
   const part = (type: string) => Number(parts.find(item => item.type === type)?.value);
   return Date.UTC(part('year'), part('month') - 1, part('day')) / 86400000;
 }
@@ -41,10 +58,7 @@ export function eventCountdown(event: EventTiming, now: Date | number = Date.now
 }
 export function eventDateLabel(event: EventTiming, includeTime = true): string {
   if (!validDate(event.startsAt)) return 'Termín není stanoven';
-  const options: Intl.DateTimeFormatOptions = { dateStyle: 'medium' };
-  if (includeTime) options.timeStyle = 'short';
-  try { return new Intl.DateTimeFormat('cs-CZ', { ...options, timeZone: event.timeZone ?? 'Europe/Prague' }).format(event.startsAt); }
-  catch { return new Intl.DateTimeFormat('cs-CZ', { ...options, timeZone: 'Europe/Prague' }).format(event.startsAt); }
+  return (includeTime ? dateTime : dateOnly)(event.timeZone).format(event.startsAt);
 }
 export function eventCapacity(event: Pick<RegistrationEvent, 'teamCapacity' | 'peopleCapacity' | 'acceptedTeams' | 'acceptedPeople'>) {
   return {

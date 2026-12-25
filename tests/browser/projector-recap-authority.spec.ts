@@ -88,8 +88,8 @@ test('answer-bearing BroadcastChannel state renders zero times on two projectors
   const projectorB = await context.newPage();
   await projectorA.goto(`${baseURL}/projector/${sessionId}`);
   await projectorB.goto(`${baseURL}/projector/${sessionId}`);
-  await expect(projectorA.getByText('Čekáme na první slide')).toBeVisible();
-  await expect(projectorB.getByText('Čekáme na první slide')).toBeVisible();
+  await expect(projectorA.getByText('VÍTEJTE NA KVÍZU', { exact: true })).toBeVisible();
+  await expect(projectorB.getByText('VÍTEJTE NA KVÍZU', { exact: true })).toBeVisible();
 
   const channelName = `filmovy-kviz-projector-${sessionId}`;
   await installAnswerRenderCounter(projectorA, channelName);

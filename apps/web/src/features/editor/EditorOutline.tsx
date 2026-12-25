@@ -1,9 +1,9 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { canHideInfoSlide, questionRoundAtGap } from '@filmovy-kviz/quiz-domain';
 import type { SemanticQuizModel, SemanticRound } from './semanticModel';
 import { questionSummary, questionTypeLabels, semanticQuestionType } from './semanticModel';
 import type { CreatableQuestionType, EditorSlide } from './types';
-import { validateQuestion } from './validation';
+import { questionIssues } from './validation';
 import './editorOutline.css';
 import { EditorDeleteButton } from './EditorDeleteButton';
 
@@ -25,12 +25,13 @@ const moveMessages = {
 function isAnnouncement(slide: EditorSlide | undefined): slide is EditorSlide {
   return slide !== undefined && !slide.isQuestion && !slide.roundId && (slide.kind === 'info' || slide.kind === 'title');
 }
-// Immutable slides retain their validation across draft keystrokes and drag feedback.
-const issueCache = new WeakMap<EditorSlide, ReturnType<typeof validateQuestion>>();
-function questionIssues(slide: EditorSlide) {
-  let issues = issueCache.get(slide);
-  if (!issues) { issues = validateQuestion(slide); issueCache.set(slide, issues); }
-  return issues;
+
+function OutlineMenu({ title, item, children }: { title: string; item: string | number; children: () => ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return <details className="outline-item-actions" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary aria-label={`${title} ${item}`} title={title}>⋯</summary>
+    {open && <div className="outline-action-panel">{children()}</div>}
+  </details>;
 }
 
 export function EditorOutline({ model, selectedKey, activeDraft, disabled, disabledReason, creationDisabled = disabled,
@@ -95,9 +96,10 @@ export function EditorOutline({ model, selectedKey, activeDraft, disabled, disab
   async function move(item: DraggedItem, roundId?: string, beforeId?: string) {
     clearDrag();
     if (locked || movePending.current || item.id === beforeId) return;
-    if (item.kind === 'announcement') {
-      const source = presentationSlides.findIndex(slide => slide.id === item.id);
-      if (source < 0 || beforeId === presentationSlides[source + 1]?.id) return;
+    if (item.kind !== 'question') {
+      const items = item.kind === 'round' ? rounds : presentationSlides;
+      const source = items.findIndex(entry => entry.id === item.id);
+      if (source < 0 || beforeId === items[source + 1]?.id) return;
     }
     outlineRef.current?.querySelectorAll<HTMLDetailsElement>('.outline-item-actions[open]').forEach(menu => { menu.open = false; });
     movePending.current = true; setMoving(true);
@@ -124,7 +126,7 @@ export function EditorOutline({ model, selectedKey, activeDraft, disabled, disab
   function allowDrop(event: DragEvent, key: string, kind: DraggedItem['kind']) {
     if (locked || dragged.current?.kind !== kind) return;
     event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'move';
-    setDropTarget(previous => previous === key ? previous : key);
+    setDropTarget(key);
   }
   function dragAfter(event: DragEvent) {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -147,55 +149,51 @@ export function EditorOutline({ model, selectedKey, activeDraft, disabled, disab
     const key = section ? `system:${section.key}` : round ? `round:${round.id}` : `slide:${slide.id}`;
     const label = slide.isQuestion ? questionSummary(slide) : slide.title
       || (round ? 'Úvod kola' : slide.kind === 'recap' ? 'Rekapitulace' : section?.label ?? 'Informační obrazovka');
-    return { key, label };
+    return { key, label, section };
   }
   const selected = (key: string) => key === selectedKey ? 'selected' : '';
   const lockedReason = disabledReason ?? 'Přesun je dostupný po uložení změn a dokončení probíhající operace.';
-  function questionRow(slide: EditorSlide, round: SemanticRound, index: number, number: number, draft = false) {
-    const key = draft ? 'draft' : `slide:${slide.id}`;
+  function questionRow(slide: EditorSlide, round: SemanticRound, index: number, number: number) {
+    const key = `slide:${slide.id}`;
     const displayed = selectedKey === key && activeDraft?.id === slide.id ? activeDraft : slide;
     const type = semanticQuestionType(displayed);
     const issues = questionIssues(displayed);
     const issue = issues.find(item => item.severity === 'error') ?? issues[0];
+    const draft = displayed.authoringStatus === 'draft';
     const item: DraggedItem = { kind: 'question', id: slide.id };
     return <div data-question-id={slide.id}
       className={`outline-question-row ${dragging?.id === slide.id ? 'drag-source' : ''} ${dropTarget === `before:${slide.id}` ? 'drop-before' : ''} ${dropTarget === `after:${slide.id}` ? 'drop-after' : ''}`}
       onDragOver={event => {
-        if (draft || dragged.current?.id === slide.id) return;
-        const rect = event.currentTarget.getBoundingClientRect();
-        allowDrop(event, `${event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'}:${slide.id}`, 'question');
+        if (dragged.current?.id === slide.id) return;
+        allowDrop(event, `${dragAfter(event) ? 'after' : 'before'}:${slide.id}`, 'question');
       }} onDrop={event => {
-        if (draft || dragged.current?.kind !== 'question') return;
+        if (dragged.current?.kind !== 'question') return;
         event.preventDefault(); event.stopPropagation();
-        const rect = event.currentTarget.getBoundingClientRect();
-        const beforeId = event.clientY < rect.top + rect.height / 2 ? slide.id : round.questions[index + 1]?.slide.id;
-        void move(dragged.current, slide.roundId, beforeId);
+        void move(dragged.current, slide.roundId, dragAfter(event) ? round.questions[index + 1]?.slide.id : slide.id);
       }}>
-      {!draft && <button type="button" className="outline-drag-handle" draggable={!locked} disabled={locked}
+      <button type="button" className="outline-drag-handle" draggable={!locked} disabled={locked}
         aria-label={`Přetáhnout otázku ${number}`} title={locked ? lockedReason : 'Přetáhnout otázku. Bez myši otevřete nabídku Další akce.'}
-        onDragStart={event => startDrag(event, item)} onDragEnd={clearDrag} onClick={() => setAnnouncement('Otázku přetáhněte za úchyt, nebo otevřete nabídku Další akce.')}>⠿</button>}
+        onDragStart={event => startDrag(event, item)} onDragEnd={clearDrag} onClick={() => setAnnouncement('Otázku přetáhněte za úchyt, nebo otevřete nabídku Další akce.')}>⠿</button>
       <button id={`outline-question-${slide.id}`} type="button" className={`outline-question ${selected(key)}`} aria-current={selectedKey === key ? 'true' : undefined}
         onClick={() => onSelect(key)} onKeyDown={event => {
-          if (draft || locked || !event.altKey) return;
+          if (locked || !event.altKey) return;
           if (event.key === 'ArrowUp' && index > 0) { event.preventDefault(); void move(item, slide.roundId, round.questions[index - 1]?.slide.id); }
           if (event.key === 'ArrowDown' && index < round.questions.length - 1) { event.preventDefault(); void move(item, slide.roundId, round.questions[index + 2]?.slide.id); }
         }}>
         <span className="outline-question-number">{number}</span>
-        <span><strong>{questionSummary(displayed)}</strong><small>{draft || displayed.authoringStatus === 'draft' ? 'Rozpracováno · ' : ''}{questionTypeLabels[type]} · {draft || displayed.authoringStatus === 'draft' || issues.some(item => item.severity === 'error') ? 'Je potřeba doplnit' : 'Promítá se'}</small></span>
+        <span><strong>{questionSummary(displayed)}</strong><small>{draft ? 'Rozpracováno · ' : ''}{questionTypeLabels[type]} · {draft || issue?.severity === 'error' ? 'Je potřeba doplnit' : 'Promítá se'}</small></span>
         {issue && <span className={`outline-issue ${issue.severity}`} title={issue.message} aria-label={issue.message}>!</span>}
       </button>
-      {!draft && <details className="outline-item-actions"><summary aria-label={`Další akce otázky ${number}`} title="Další akce otázky">⋯</summary>
-        <div className="outline-action-panel">
-          <button type="button" disabled={locked || index === 0} onClick={() => void move(item, slide.roundId, round.questions[index - 1]?.slide.id)}>Posunout nahoru</button>
-          <button type="button" disabled={locked || index === round.questions.length - 1} onClick={() => void move(item, slide.roundId, round.questions[index + 2]?.slide.id)}>Posunout dolů</button>
-          {rounds.length > (round.id === 'roundless' ? 0 : 1) && <label>Přesunout do kola<select aria-label={`Přesunout otázku ${number} do kola`} value="" disabled={locked} onChange={event => { if (event.target.value) void move(item, event.target.value); }}>
-            <option value="">Vyberte kolo…</option>{rounds.filter(target => target.id !== round.id).map(target => <option key={target.id} value={target.id}>{target.title}</option>)}
-          </select></label>}
-          {onDeleteQuestion && <EditorDeleteButton label={`Smazat otázku ${number}: ${questionSummary(slide)}`} disabled={questionDeleteDisabled || moving} reason={questionDeleteReason} onClick={() => onDeleteQuestion(slide)} />}
-          {onDeleteQuestion && questionDeleteReason && <small>{questionDeleteReason}</small>}
-          {locked && <small>{lockedReason}</small>}
-        </div>
-      </details>}
+      <OutlineMenu title="Další akce otázky" item={number}>{() => <>
+        <button type="button" disabled={locked || index === 0} onClick={() => void move(item, slide.roundId, round.questions[index - 1]?.slide.id)}>Posunout nahoru</button>
+        <button type="button" disabled={locked || index === round.questions.length - 1} onClick={() => void move(item, slide.roundId, round.questions[index + 2]?.slide.id)}>Posunout dolů</button>
+        {rounds.length > (round.id === 'roundless' ? 0 : 1) && <label>Přesunout do kola<select aria-label={`Přesunout otázku ${number} do kola`} value="" disabled={locked} onChange={event => { if (event.target.value) void move(item, event.target.value); }}>
+          <option value="">Vyberte kolo…</option>{rounds.filter(target => target.id !== round.id).map(target => <option key={target.id} value={target.id}>{target.title}</option>)}
+        </select></label>}
+        {onDeleteQuestion && <EditorDeleteButton label={`Smazat otázku ${number}: ${questionSummary(slide)}`} disabled={questionDeleteDisabled || moving} reason={questionDeleteReason} onClick={() => onDeleteQuestion(slide)} />}
+        {onDeleteQuestion && questionDeleteReason && <small>{questionDeleteReason}</small>}
+        {locked && <small>{lockedReason}</small>}
+      </>}</OutlineMenu>
     </div>;
   }
   function gap(beforeId: string | null) {
@@ -222,16 +220,12 @@ export function EditorOutline({ model, selectedKey, activeDraft, disabled, disab
             onDragOver={event => {
               if (round.id === 'roundless') return;
               if (dragged.current?.kind === 'question') allowDrop(event, `end:${round.id}`, 'question');
-              else if (dragged.current?.id !== round.id) {
-                const rect = event.currentTarget.getBoundingClientRect();
-                allowDrop(event, `round-${event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'}:${round.id}`, 'round');
-              }
+              else if (dragged.current?.id !== round.id) allowDrop(event, `round-${dragAfter(event) ? 'after' : 'before'}:${round.id}`, 'round');
             }} onDrop={event => {
               if (!dragged.current || dragged.current.kind === 'announcement' || round.id === 'roundless') return;
               event.preventDefault(); event.stopPropagation();
               if (dragged.current.kind === 'question') { void move(dragged.current, round.id); return; }
-              const rect = event.currentTarget.getBoundingClientRect();
-              void move(dragged.current, undefined, event.clientY < rect.top + rect.height / 2 ? round.id : rounds[roundIndex + 1]?.id);
+              void move(dragged.current, undefined, dragAfter(event) ? rounds[roundIndex + 1]?.id : round.id);
             }}>
             {round.id !== 'roundless' && onMoveRound && <button type="button" className="outline-drag-handle" draggable={!locked} disabled={locked}
               aria-label={`Přetáhnout kolo ${round.title}`} title={locked ? lockedReason : 'Přetáhnout kolo. Bez myši otevřete nabídku Další akce.'}
@@ -239,13 +233,13 @@ export function EditorOutline({ model, selectedKey, activeDraft, disabled, disab
             <button id={`outline-round-${round.id}`} type="button" className={`outline-round-select ${selected(`round:${round.id}`)}`} aria-current={selectedKey === `round:${round.id}` ? 'true' : undefined} onClick={() => onSelect(`round:${round.id}`)}>
               <strong>{slide?.title || round.title}</strong><small>{slide ? 'Úvod kola · Automatický · Promítá se' : 'Nastavení kola'} · {round.id === 'roundless' ? 'Bez kola' : `${round.position}. kolo`} · {round.questions.length} otázek</small>
             </button>
-            {round.id !== 'roundless' && (onMoveRound || onDeleteRound) && <details className="outline-item-actions"><summary aria-label={`Další akce kola ${round.title}`} title="Další akce kola">⋯</summary><div className="outline-action-panel">
+            {round.id !== 'roundless' && (onMoveRound || onDeleteRound) && <OutlineMenu title="Další akce kola" item={round.title}>{() => <>
               {onMoveRound && <><button type="button" disabled={locked || roundIndex === 0} onClick={() => void move(roundItem, undefined, rounds[roundIndex - 1]?.id)}>Posunout nahoru</button>
               <button type="button" disabled={locked || roundIndex === rounds.length - 1} onClick={() => void move(roundItem, undefined, rounds[roundIndex + 2]?.id)}>Posunout dolů</button></>}
               {onDeleteRound && <EditorDeleteButton label={`Smazat kolo ${round.title}`} disabled={deleteDisabled || moving} reason={deleteDisabledReason} onClick={() => onDeleteRound(round)} />}
               {onDeleteRound && deleteDisabledReason && <small>{deleteDisabledReason}</small>}
               {locked && <small>{lockedReason}</small>}
-            </div></details>}
+            </>}</OutlineMenu>}
             {dropTarget === `end:${round.id}` && <span className="outline-round-drop-hint">Přesunout na konec kola</span>}
           </div>);
   }
@@ -254,10 +248,9 @@ export function EditorOutline({ model, selectedKey, activeDraft, disabled, disab
     const question = model.questionBySlideId.get(slide.id);
     if (round && question) return questionRow(slide, round, question.number - 1, question.number);
     if (round && round.settingsSlide?.id === slide.id) return roundRow(slide, round);
-    const { key, label } = orderLabel(slide);
+    const { key, label, section } = orderLabel(slide);
     const movable = onMoveSlide !== undefined && isAnnouncement(slide);
     const automatic = (slide.kind === 'recap' && Boolean(round && slide.roundId)) || slide.automaticAgenda === true || slide.generatedAgendaSlide === true;
-    const section = model.introduction.find(item => item.slide?.id === slide.id);
     const typeLabel = section?.label ?? (slide.kind === 'recap' ? 'Rekapitulace' : slide.kind === 'end' ? 'Závěr kvízu' : slide.kind === 'thank-you' ? 'Poděkování před vyhlášením' : '');
     return <div className="outline-order-row">
       {movable && <button type="button" className="outline-drag-handle" draggable={!locked} disabled={locked}
@@ -268,19 +261,22 @@ export function EditorOutline({ model, selectedKey, activeDraft, disabled, disab
         <small>{automatic && 'Automatický · '}{slide.hidden && canHideInfoSlide(slide) ? 'Skryté' : 'Promítá se'}</small>
       </button></div>;
   }
-  // Contiguous groups keep older, interleaved slide streams in their stored order.
-  const groups: { round?: SemanticRound; slides: EditorSlide[] }[] = [];
-  const roundById = new Map(model.rounds.map(round => [round.id, round]));
-  for (const slide of presentationSlides) {
-    const round = roundById.get(slide.roundId ?? (slide.isQuestion ? 'roundless' : ''));
-    const group = groups.at(-1);
-    if (group && group.round === round) group.slides.push(slide);
-    else groups.push({ round, slides: [slide] });
-  }
-  // Live moderation enters the finale immediately before the closing slide.
-  const finaleAt = presentationSlides.find(slide => slide.kind === 'end')?.position ?? presentationSlides.length + 1;
-  const firstRecap = presentationSlides.find(slide => slide.kind === 'recap');
-  const interimAt = Math.min(firstRecap ? firstRecap.position + 1 : finaleAt, finaleAt);
+  const { groups, roundById, finaleAt, interimAt } = useMemo(() => {
+    // Contiguous groups keep older, interleaved slide streams in their stored order.
+    const groups: { round?: SemanticRound; slides: EditorSlide[] }[] = [];
+    const roundById = new Map(model.rounds.map(round => [round.id, round]));
+    for (const slide of presentationSlides) {
+      const round = roundById.get(slide.roundId ?? (slide.isQuestion ? 'roundless' : ''));
+      const group = groups.at(-1);
+      if (group && group.round === round) group.slides.push(slide);
+      else groups.push({ round, slides: [slide] });
+    }
+    // Live moderation enters the finale immediately before the closing slide.
+    const finaleAt = presentationSlides.find(slide => slide.kind === 'end')?.position ?? presentationSlides.length + 1;
+    const firstRecap = presentationSlides.find(slide => slide.kind === 'recap');
+    const interimAt = Math.min(firstRecap ? firstRecap.position + 1 : finaleAt, finaleAt);
+    return { groups, roundById, finaleAt, interimAt };
+  }, [model.rounds, presentationSlides]);
   function resultCues(position: number) {
     return (['interim', 'final'] as const).map(type => position === (type === 'interim' ? interimAt : finaleAt) &&
       <button key={type} type="button" className={`outline-system-item ${selected('results:' + type)}`} onClick={() => onSelect('results:' + type)}>

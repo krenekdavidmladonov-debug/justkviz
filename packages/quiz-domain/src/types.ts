@@ -133,6 +133,8 @@ export interface EditorMutationResponse {
   readonly questionCount: number;
   readonly roundCount: number;
   readonly selectedSlideId?: string;
+  /** Previous array indices in saved order, with updated numbering. Null requires a fresh, permission-filtered slide. */
+  readonly slideOrder?: readonly (readonly [index: number, questionNumber?: number, questionCount?: number] | null)[];
 }
 
 export type PreflightSeverity = 'BLOCKER' | 'WARNING';

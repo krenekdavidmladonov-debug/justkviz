@@ -6,7 +6,7 @@ import { getFirestore, Timestamp, type DocumentData, type DocumentReference } fr
 import { HttpsError, type CallableRequest } from 'firebase-functions/v2/https';
 import { quizAssetReference, validOwnedMedia } from '@filmovy-kviz/quiz-domain';
 import { assetPath, mediaId, mediaInput, mediaSignature } from './model.js';
-import { mediaBucket } from './storage.js';
+import { mediaBucket, readMetadata, storageGeneration, uploadChunks, type StorageFile, type StoredMetadata } from './storage.js';
 
 const options = { region: 'europe-west1', cors: true, maxInstances: 5 };
 const videoContentType = 'video/mp4';
@@ -39,9 +39,6 @@ export const beginQuizMediaUpload = securedOnCall('beginQuizMediaUpload', option
   });
 });
 
-type MediaFile = ReturnType<ReturnType<typeof mediaBucket>['file']>;
-type FileMetadata = NonNullable<Awaited<ReturnType<typeof readFileMetadata>>>;
-
 interface VideoReservation {
   stagingGeneration: string;
   sha256: string;
@@ -53,22 +50,8 @@ function videoConflict() {
   return new HttpsError('failed-precondition', 'Uložené video neodpovídá ověřenému nahrávání. Nahrajte soubor znovu.');
 }
 
-function videoGeneration(value: unknown): value is string {
-  // The Storage SDK converts the File generation selector to a number.
-  return typeof value === 'string' && /^[1-9]\d*$/u.test(value) && Number.isSafeInteger(Number(value));
-}
-
-async function readFileMetadata(file: MediaFile) {
-  try {
-    return (await file.getMetadata())[0];
-  } catch (error) {
-    if (error && typeof error === 'object' && 'code' in error && Number(error.code) === 404) return undefined;
-    throw error;
-  }
-}
-
-function checkVideoMetadata(metadata: FileMetadata | undefined, size: number, generation?: string): string {
-  if (!metadata || !videoGeneration(metadata.generation) || (generation !== undefined && metadata.generation !== generation)
+function checkVideoMetadata(metadata: StoredMetadata | undefined, size: number, generation?: string): string {
+  if (!metadata || !storageGeneration(metadata.generation) || (generation !== undefined && metadata.generation !== generation)
     || metadata.contentType !== videoContentType || Number(metadata.size) !== size) throw videoConflict();
   if (metadata.contentEncoding !== undefined && metadata.contentEncoding !== '') {
     throw new HttpsError('failed-precondition', 'Soubor MP4 musí být uložený bez dodatečného kódování přenosu.');
@@ -76,7 +59,7 @@ function checkVideoMetadata(metadata: FileMetadata | undefined, size: number, ge
   return metadata.generation;
 }
 
-async function readVideoDigest(file: MediaFile, size: number, buffer?: Buffer): Promise<string> {
+async function readVideoDigest(file: StorageFile, size: number, buffer?: Buffer): Promise<string> {
   const stream = file.createReadStream({ start: 0, end: size, decompress: false });
   const hash = createHash('sha256');
   let offset = 0;
@@ -96,16 +79,10 @@ async function readVideoDigest(file: MediaFile, size: number, buffer?: Buffer): 
   return hash.digest('hex');
 }
 
-function* videoChunks(bytes: Buffer) {
-  for (let start = 0; start < bytes.length; start += 64 * 1024) {
-    yield bytes.subarray(start, start + 64 * 1024);
-  }
-}
-
 function readVideoReservation(value: unknown, size: number): VideoReservation {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw videoConflict();
   const pin = value as Partial<VideoReservation>;
-  if (!videoGeneration(pin.stagingGeneration) || typeof pin.sha256 !== 'string' || !sha256Pattern.test(pin.sha256)
+  if (!storageGeneration(pin.stagingGeneration) || typeof pin.sha256 !== 'string' || !sha256Pattern.test(pin.sha256)
     || pin.contentType !== videoContentType || pin.size !== size) throw videoConflict();
   return { stagingGeneration: pin.stagingGeneration, sha256: pin.sha256, contentType: videoContentType, size };
 }
@@ -122,13 +99,13 @@ async function finalizeVideoUpload(request: CallableRequest, ref: DocumentRefere
 
   if (grant.status === 'uploading') {
     if (!(grant.uploadExpiresAt instanceof Timestamp) || grant.uploadExpiresAt.toMillis() <= Date.now()) throw videoConflict();
-    const metadata = await readFileMetadata(staging);
+    const metadata = await readMetadata(staging);
     if (metadata) {
       const stagingGeneration = checkVideoMetadata(metadata, size);
       stagedBytes = Buffer.alloc(size);
       const pinned = bucket.file(staging.name, { generation: stagingGeneration });
       const sha256 = await readVideoDigest(pinned, size, stagedBytes);
-      checkVideoMetadata(await readFileMetadata(staging), size, stagingGeneration);
+      checkVideoMetadata(await readMetadata(staging), size, stagingGeneration);
       if (!mediaSignature(stagedBytes.subarray(0, 4096), videoContentType)) {
         throw new HttpsError('failed-precondition', 'Obsah souboru neodpovídá formátu MP4.');
       }
@@ -164,11 +141,11 @@ async function finalizeVideoUpload(request: CallableRequest, ref: DocumentRefere
   const marker = createHash('sha256').update(JSON.stringify([
     quizId, assetId, uid, grant.fingerprint, pin.stagingGeneration, pin.sha256, pin.contentType, pin.size,
   ])).digest('hex');
-  let metadata = await readFileMetadata(canonical);
+  let metadata = await readMetadata(canonical);
   if (!metadata && mayWrite && stagedBytes) {
-    checkVideoMetadata(await readFileMetadata(staging), size, pin.stagingGeneration);
+    checkVideoMetadata(await readMetadata(staging), size, pin.stagingGeneration);
     try {
-      await pipeline(Readable.from(videoChunks(stagedBytes), { objectMode: false }), canonical.createWriteStream({
+      await pipeline(Readable.from(uploadChunks(stagedBytes), { objectMode: false }), canonical.createWriteStream({
         resumable: false,
         timeout: 30_000,
         // The SDK deletes on a checksum mismatch. Verify the pinned SHA below instead.
@@ -179,13 +156,13 @@ async function finalizeVideoUpload(request: CallableRequest, ref: DocumentRefere
     } catch {
       // The write may have succeeded before its response was lost. Verify it below.
     }
-    metadata = await readFileMetadata(canonical);
+    metadata = await readMetadata(canonical);
   }
   if (!metadata) {
     throw new HttpsError('aborted', 'Dokončení nahrávání zatím nemá uložený výsledek. Zkuste dokončení zopakovat nebo soubor nahrajte znovu.');
   }
 
-  function verifyCanonical(value: FileMetadata | undefined, generation?: string): string {
+  function verifyCanonical(value: StoredMetadata | undefined, generation?: string): string {
     const storedGeneration = checkVideoMetadata(value, size, generation);
     if (Object.keys(value?.metadata ?? {}).length !== 1 || value?.metadata?.videoUploadBinding !== marker) throw videoConflict();
     return storedGeneration;
@@ -194,9 +171,9 @@ async function finalizeVideoUpload(request: CallableRequest, ref: DocumentRefere
   const generation = verifyCanonical(metadata);
   const pinnedCanonical = bucket.file(canonical.name, { generation });
   if (await readVideoDigest(pinnedCanonical, size) !== pin.sha256) throw videoConflict();
-  verifyCanonical(await readFileMetadata(canonical), generation);
+  verifyCanonical(await readMetadata(canonical), generation);
 
-  const pending = await readFileMetadata(staging);
+  const pending = await readMetadata(staging);
   if (pending) {
     checkVideoMetadata(pending, size, pin.stagingGeneration);
     const pinnedStaging = bucket.file(staging.name, {
@@ -204,7 +181,7 @@ async function finalizeVideoUpload(request: CallableRequest, ref: DocumentRefere
     });
     await pinnedStaging.delete({ ignoreNotFound: true });
   }
-  if (await readFileMetadata(staging)) throw videoConflict();
+  if (await readMetadata(staging)) throw videoConflict();
 
   await freshIdentity(request.auth);
   await runAccessTransaction(getFirestore(), async transaction => {

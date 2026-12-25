@@ -1,10 +1,14 @@
 import { emulatorEndpoint } from './emulatorEndpoint';
 import { getFirebaseAppContext } from './app';
 
-export function quizMediaEndpoint(): URL {
+function endpoint(name: 'readQuizMedia' | 'generatePrintArtifact'): string {
   const { config } = getFirebaseAppContext();
   const project = config.options.projectId;
-  return new URL(config.useEmulators
-    ? `${emulatorEndpoint(project, 'FUNCTIONS').origin}/${project}/europe-west1/readQuizMedia`
-    : `https://europe-west1-${project}.cloudfunctions.net/readQuizMedia`);
+  if (!project) throw new Error('Chybí Firebase project ID.');
+  return config.useEmulators
+    ? `${emulatorEndpoint(project, 'FUNCTIONS').origin}/${project}/europe-west1/${name}`
+    : `https://europe-west1-${project}.cloudfunctions.net/${name}`;
 }
+
+export const quizMediaEndpoint = () => new URL(endpoint('readQuizMedia'));
+export const printArtifactEndpoint = () => endpoint('generatePrintArtifact');

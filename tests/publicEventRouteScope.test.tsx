@@ -3,7 +3,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { PublicEventPage } from '../apps/web/src/routes/events/PublicEventPage';
+import { PublicEventPage, PublicEventRoute } from '../apps/web/src/routes/events/PublicEventPage';
 import type { PublicEventRecord, RegistrationMutationResponse } from '../apps/web/src/features/events/types';
 
 const api = vi.hoisted(() => ({ event: vi.fn(), create: vi.fn() }));
@@ -146,6 +146,68 @@ it('preserves the in-flight guard and retry key for the same event through query
   api.create.mockResolvedValue(registration('a')); await submit();
   expect(api.create.mock.calls[1]![2]).toBe(key);
   expect(api.event.mock.calls.filter(call => call[0] === 'a')).toHaveLength(2);
+});
+
+it('keeps the pending team, recovery key and confirmation when the same event loader revalidates', async () => {
+  const first = deferred<RegistrationMutationResponse>();
+  api.create.mockReturnValueOnce(first.promise);
+  const loader = vi.fn(() => ({ event: event('a'), failed: false }));
+  router = createMemoryRouter([{ path: '/events/:eventId', loader, Component: PublicEventRoute,
+    HydrateFallback: () => null }], { initialEntries: ['/events/a'] });
+  await act(async () => root.render(<RouterProvider router={router} />));
+  await fill('a'); await input('input[type=number]', '4'); await submit();
+  await navigate('a?view=details');
+  expect(loader).toHaveBeenCalledTimes(2);
+  expect(button().disabled).toBe(true);
+  await act(async () => first.reject(new Error('offline')));
+  expect(host.querySelector<HTMLInputElement>('input[type=number]')?.value).toBe('4');
+  expect(host.querySelector('[role=alert]')?.textContent).toContain('offline');
+  await submit();
+  expect(api.create.mock.calls[1]).toEqual(api.create.mock.calls[0]);
+  await navigate('a?view=summary');
+  expect(host.querySelector('.registration-success a')?.getAttribute('href')).toContain('token=token-a');
+});
+
+it('keeps the submitted team and key together if the registration response is lost', async () => {
+  const first = deferred<RegistrationMutationResponse>();
+  api.create.mockReturnValueOnce(first.promise);
+  await render(); await fill('a'); await submit();
+  const request = api.create.mock.calls[0]!;
+  const fields = () => [...host.querySelectorAll<HTMLInputElement>('form input')];
+  expect(fields().every(field => field.readOnly || field.disabled)).toBe(true);
+  await act(async () => first.reject(Object.assign(new Error('offline'), { code: 'functions/unavailable' })));
+  expect(fields().every(field => field.readOnly || field.disabled)).toBe(true);
+  expect(button().disabled).toBe(false);
+  await submit();
+  expect(api.create.mock.calls[1]).toEqual(request);
+  expect(host.querySelector('.registration-success a')?.getAttribute('href')).toContain('token=token-a');
+});
+
+it('can recover the same confirmation after the registration window closes', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  try {
+    vi.setSystemTime(new Date('2099-11-09T23:59:55Z'));
+    api.create.mockRejectedValueOnce(Object.assign(new Error('offline'), { code: 'functions/unavailable' }));
+    await render(); await fill('a'); await submit();
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(host.textContent).toContain('Registrace uzavřené');
+    expect(host.querySelector<HTMLInputElement>('form input')?.readOnly).toBe(true);
+    await submit();
+    expect(api.create.mock.calls[1]).toEqual(api.create.mock.calls[0]);
+    expect(host.querySelector('.registration-success a')?.getAttribute('href')).toContain('token=token-a');
+    await navigate('b');
+    expect(host.querySelector('form')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('allows corrections after the server rejects an invalid or duplicate team', async () => {
+  api.create.mockRejectedValueOnce(Object.assign(new Error('Team exists'), { code: 'functions/already-exists' }));
+  await render(); await fill('a'); await submit();
+  expect(host.querySelector<HTMLInputElement>('form input')!.readOnly).toBe(false);
+  await fill('fixed'); await submit();
+  expect(api.create.mock.calls[1]?.[1]).toMatchObject({ teamName: 'Team fixed' });
 });
 
 it('gives B a distinct retry key after a completed failed A request', async () => {

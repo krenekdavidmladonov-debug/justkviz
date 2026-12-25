@@ -23,7 +23,6 @@
 .editor-extra > summary { cursor:pointer; font-weight:700; padding:8px; }
 .question-settings { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
 .question-save-actions { display:flex; gap:12px; flex-wrap:wrap; align-items:center; }
-.outline-rounds > .add-round-button { position:sticky; top:0; z-index:3; width:100%; background:var(--color-surface); margin-bottom:12px; }
 .private-practice { position:fixed; inset:0; z-index:100; background:var(--color-background); display:flex; flex-direction:column; padding:16px; overflow:auto; }
 .private-practice header, .private-practice footer { display:flex; gap:12px; flex-wrap:wrap; align-items:center; padding:10px; }
 .private-practice button, .private-practice select { padding:10px; color:var(--color-text); background:var(--color-surface-elevated); border:1px solid var(--color-border-strong); border-radius:8px; }
@@ -82,13 +81,8 @@
 .outline-round li.drop-before::before, .outline-round li.drop-after::after { content:""; position:absolute; left:4px; right:4px; height:3px; background:var(--color-focus); z-index:4; pointer-events:none; border-radius:3px; }
 .outline-round li.drop-before::before { top:0; }
 .outline-round li.drop-after::after { bottom:0; }
-.outline-drop-end { margin:4px 8px; padding:8px; border:1px dashed var(--color-border-strong); border-radius:6px; font-size:.75rem; color:var(--color-text-muted); }
-.outline-drop-end.drop-active { border-color:var(--color-focus); background:var(--color-surface-elevated); }
 .editor-outline.is-dragging { overscroll-behavior:contain; }
 /* Reserve the drop slot so starting a drag never moves the target rows. */
-.outline-drop-end { height:22px; box-sizing:border-box; margin:0 8px; padding:2px 4px; border-color:transparent; }
-.editor-outline.is-dragging .outline-drop-end { border-color:var(--color-border-strong); }
-.editor-outline.is-dragging .outline-drop-end.drop-active { border-color:var(--color-focus); }
 
 .editor-more-actions { position:relative; }
 .editor-more-actions > summary { display:grid; place-items:center; min-width:44px; min-height:44px; border:1px solid var(--color-border); border-radius:8px; list-style:none; cursor:pointer; font-weight:700; }

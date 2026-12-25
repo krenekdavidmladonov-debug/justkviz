@@ -6,8 +6,9 @@ const firestoreMocks = vi.hoisted(() => ({
 }));
 const functionMocks = vi.hoisted(() => ({ callable: vi.fn(), invoke: vi.fn(), functions: { kind: 'mock-functions' } }));
 
-vi.mock('firebase/firestore', () => firestoreMocks);
+vi.mock('firebase/firestore', async original => ({ ...firestoreMocks, Timestamp: (await original<typeof import('firebase/firestore')>()).Timestamp }));
 vi.mock('firebase/functions', () => ({ httpsCallable: functionMocks.callable }));
+vi.mock('../apps/web/src/services/firebase/functions', () => ({ getFirebaseFunctions: () => functionMocks.functions }));
 vi.mock('../apps/web/src/services/firebase/client', () => ({ getFirebaseServices: () => ({ functions: functionMocks.functions }) }));
 vi.mock('../apps/web/src/services/firebase/firestore', () => ({
   getFirebaseFirestore: () => ({ kind: 'mock-firestore' }),
@@ -36,7 +37,7 @@ test('both navigation directions use one callable with server-selected positions
 describe('public projector subscription safety', () => {
   afterEach(() => vi.clearAllMocks());
 
-  test('rejects cache-only state, then accepts a server-confirmed snapshot', () => {
+  test.each([false, true])('only presents confirmed snapshots and rejects later cache data (renewal: %s)', renewing => {
     let emit: ((snapshot: unknown) => void) | undefined;
     const unsubscribe = vi.fn();
     firestoreMocks.onSnapshot.mockImplementation((...args: unknown[]) => {
@@ -46,7 +47,7 @@ describe('public projector subscription safety', () => {
     const onValue = vi.fn();
     const onError = vi.fn();
 
-    const returned = subscribePublicLiveState('safe-session', onValue, onError);
+    const returned = subscribePublicLiveState('safe-session', onValue, onError, renewing);
     const data = {
       quizTitle: 'Syntetický kvíz',
       status: 'active',
@@ -56,15 +57,19 @@ describe('public projector subscription safety', () => {
       revision: 2,
     };
 
-    emit?.({ id: 'safe-session', metadata: { fromCache: true }, exists: () => true, data: () => data });
-    expect(onError).toHaveBeenCalledOnce();
+    const cached = { id: 'safe-session', metadata: { fromCache: true }, exists: () => true, data: () => data };
+    emit?.(cached);
+    expect(onError).toHaveBeenCalledTimes(renewing ? 0 : 1);
     expect(onValue).not.toHaveBeenCalled();
 
-    emit?.({ id: 'safe-session', metadata: { fromCache: false }, exists: () => true, data: () => data });
+    emit?.({ ...cached, metadata: { fromCache: false } });
     expect(onValue).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'safe-session',
       revealedAnswer: 'SENTINEL-REVEALED-ANSWER',
     }));
+    emit?.(cached);
+    expect(onError).toHaveBeenCalledTimes(renewing ? 1 : 2);
+    expect(onValue).toHaveBeenCalledOnce();
     expect(returned).toBe(unsubscribe);
   });
 });

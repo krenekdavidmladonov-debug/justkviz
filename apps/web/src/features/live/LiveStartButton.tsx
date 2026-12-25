@@ -1,3 +1,4 @@
+import { warmSlideActionOnce } from '../events/eventWarmup';
 import { FirebaseError } from 'firebase/app';
 import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -18,6 +19,7 @@ export function LiveStartButton({ quizId }: { readonly quizId: string }) {
     if (busy.current || !can('event.live')) return;
     busy.current = true; setStarting(true); setError(null);
     try {
+      void warmSlideActionOnce({ quizId });
       const session = await createLiveSession(quizId);
       void navigate(`/admin/live/${encodeURIComponent(session.sessionId)}`);
     } catch (failure) {

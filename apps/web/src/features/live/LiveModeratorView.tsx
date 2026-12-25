@@ -1,5 +1,5 @@
 import { GuideLink } from '../../ui/GuideLink';
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { directMediaKind, originalYoutubeSource, parseQuizAsset, visibleSlidePosition } from '@filmovy-kviz/quiz-domain';
 
@@ -42,7 +42,6 @@ interface LiveModeratorViewProps {
   readonly pendingAction: LivePendingAction | null;
   readonly error: HumanErrorValue | null;
   readonly projectorOpened: boolean;
-  readonly audioSuppressed?: boolean;
   readonly eventControls?: ReactNode;
   readonly diagnostics?: ReactNode;
   readonly mediaAlerts?: ReactNode;
@@ -89,7 +88,6 @@ export function LiveModeratorView({
   pendingAction,
   error,
   projectorOpened,
-  audioSuppressed = false,
   eventControls,
   diagnostics,
   mediaAlerts,
@@ -119,11 +117,10 @@ export function LiveModeratorView({
   const finalActive = session.finalReveal?.visible === true;
   const nextBlocked = finalActive && session.finalReveal?.mode !== 'table';
   const ended = session.status === 'ended';
-  usePrivateMediaReferencesPrefetch(
-    currentSlide ? nextPrivateLiveMediaReferences(session.quizId, slides, currentSlide.id) : [],
-    !offlineTools && !ended && !session.interimResults && !finalActive,
-    session.sessionId,
-  );
+  const prefetch = !offlineTools && !ended && !session.interimResults && !finalActive;
+  const references = useMemo(() => prefetch && currentSlide ? nextPrivateLiveMediaReferences(session.quizId, slides, currentSlide.id) : [],
+    [prefetch, session.quizId, slides, currentSlide]);
+  usePrivateMediaReferencesPrefetch(references, prefetch, session.sessionId);
   const source = session.interimResults || session.finalReveal?.visible ? undefined : liveMediaSource(presentedSlide);
   const offerAnswerClip = !ended && !session.interimResults && !finalActive && session.answerRevealed
     && presentedSlide?.isQuestion && (presentedSlide.answerYoutubeClip || answerVideoAvailable) && onPlayAnswerClip;
@@ -263,7 +260,7 @@ export function LiveModeratorView({
               </div>
               {session.answerRevealed && originalYoutubeSource(presentedSlide) && onPlayOriginal && <button type="button" className="secondary-button" disabled={pending || ended} onClick={onPlayOriginal}>Přehrát celé původní video z YouTube</button>}
               {session.mediaPlaybackMode === 'original' && <p className="field-help">Celé původní video · přetáčení je dostupné přímo v přehrávači projektoru. Play spustí znovu připravenou ukázku.</p>}
-              {isAudioSlide(presentedSlide) && session.presentationMode === 'slide' && !session.mediaPlaybackMode && source && !audioSuppressed && (
+              {isAudioSlide(presentedSlide) && session.presentationMode === 'slide' && !session.mediaPlaybackMode && source && (
                 <MediaPlayer
                   source={source}
                   command={session.mediaCommand}

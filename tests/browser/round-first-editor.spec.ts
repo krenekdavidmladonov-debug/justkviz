@@ -28,19 +28,19 @@ async function login(page: Page, baseURL: string | undefined): Promise<void> {
 }
 
 async function discardBySelectingRoot(page: Page): Promise<void> {
-  await page.getByLabel('Další akce kvízu',{exact:true}).click();await page.getByRole('button', { name: 'Zahodit změny…' }).click();
+  await page.getByLabel('Další akce kvízu', { exact: true }).click();
+  await page.getByRole('button', { name: 'Zahodit změny…' }).click();
   const dialog = page.getByRole('dialog', { name: 'Máte neuložené změny.' });
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'Pokračovat bez uložení' }).click();
-  await page.getByRole('button', { name: 'Základní údaje' }).click();
+  await page.getByRole('button', { name: 'Název a nastavení kvízu' }).click();
   await expect(page.getByRole('heading', { name: 'Základní údaje' })).toBeVisible();
 }
 
 test('round-first editor supports semantic editing and responsive panel navigation', async ({ browser, baseURL }, testInfo: TestInfo) => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
-  await context.route('https://www.youtube.com/iframe_api', async (route) => {
-    await route.fulfill({ status: 200, contentType: 'application/javascript', body: iframeApiMock });
-  });
+  await context.route('**/*', route => ['127.0.0.1', 'localhost'].includes(new URL(route.request().url()).hostname) ? route.continue() : route.abort());
+  await context.route('https://www.youtube.com/iframe_api', route => route.fulfill({ contentType: 'application/javascript', body: iframeApiMock }));
   const page = await context.newPage();
   await login(page, baseURL);
   await page.goto(`${baseURL}/admin/quizzes/round-first-editor-browser-e2e`);
@@ -49,69 +49,75 @@ test('round-first editor supports semantic editing and responsive panel navigati
 
   await expect(page.locator('.round-first-editor')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Základní údaje' })).toBeVisible();
-  await expect(page.getByRole('complementary', { name: 'Struktura kvízu' })).toContainText('Úvodní obrazovka');
-  await expect(page.getByRole('complementary', { name: 'Struktura kvízu' })).toContainText('Harmonogram');
-  await expect(page.getByRole('complementary', { name: 'Struktura kvízu' })).toContainText('Pravidla');
-  const initialQuestionCount = await page.locator('.outline-question').count();
+  const outline = page.getByRole('complementary', { name: 'Osnova kvízu' });
+  await expect(outline).toContainText('Úvod kola');
+  await expect(outline).toContainText('Program');
+  await outline.locator('.outline-insert').first().click();
+  const picker = page.getByRole('dialog', { name: 'Přidat do osnovy' });
+  for (const name of ['Úvodní obrazovka', 'Harmonogram', 'Pravidla']) await expect(picker.getByRole('button', { name })).toBeVisible();
+  await picker.getByRole('button', { name: 'Zrušit' }).click();
+  const questions = outline.locator('.outline-question');
+  const selectQuestion = (hasText: string) => questions.filter({ hasText }).first().click();
+  const initialQuestionCount = await questions.count();
   expect(initialQuestionCount).toBeGreaterThanOrEqual(5);
-  await expect(page.locator('.outline-question').first()).not.toContainText(/slide|position|roundheader/iu);
+  await expect(questions.first()).not.toContainText(/slide|position|roundheader/iu);
   await testInfo.attach('round-editor-1280x720', { body: await page.screenshot({ fullPage: true }), contentType: 'image/png' });
 
-  const choice = page.locator('.outline-question').filter({ hasText: 'Výběr z možností' }).first();
-  await choice.click();
-  await expect(page.getByRole('heading', { name: 'Výběr z možností' })).toBeVisible();
+  await selectQuestion('Výběr z možností');
+  await expect(page.locator('.content-form-heading')).toContainText('Výběr z možností');
   await page.getByRole('textbox', { name: 'Možnost A', exact: true }).fill('Upravená syntetická možnost');
   await expect(page.getByText('Neuložené změny')).toBeVisible();
   await discardBySelectingRoot(page);
 
-  const image = page.locator('.outline-question').filter({ hasText: 'Obrázek' }).first();
-  await image.click();
+  await selectQuestion('Obrázek');
   await page.getByLabel('Otázka *').fill('Lokální obrázkové zadání');
   await expect(page.locator('.round-editor-preview')).toContainText('Lokální obrázkové zadání');
   await discardBySelectingRoot(page);
 
-  const audio = page.locator('.outline-question').filter({ hasText: 'Audio' }).first();
-  await audio.click();
-  await expect(page.getByLabel('Začátek ukázky *')).toBeVisible();
-  await expect(page.getByLabel('Konec ukázky *')).toBeVisible();
+  await selectQuestion('Audio');
   await page.getByLabel('Začátek ukázky *').fill('00:00');
   await page.getByLabel('Konec ukázky *').fill('00:12.5');
-  await expect(page.getByText('Délka ukázky:').locator('..')).toContainText('0:12.5');
+  await expect(page.locator('.clip-duration')).toContainText('0:12.5');
   await page.getByRole('button', { name: 'Načíst' }).click();
   await page.getByRole('button', { name: 'Použít aktuální čas jako začátek' }).click();
   await expect(page.getByLabel('Začátek ukázky *')).toHaveValue('0:06.5');
   await page.getByLabel('Konec ukázky *').fill('neplatný čas');
   await page.getByRole('button', { name: 'Uložit vše', exact: true }).click();
-  await expect(page.getByText('Před uložením opravte označené údaje.')).toBeVisible();
+  await expect(page.getByText(/Před uložením opravte označené údaje/u)).toBeVisible();
   await discardBySelectingRoot(page);
 
-  const video = page.locator('.outline-question').filter({ hasText: 'Video' }).first();
-  await video.click();
+  await selectQuestion('Video');
   await page.getByLabel('Otázka *').fill('Lokální video zadání');
   await expect(page.getByRole('button', { name: 'Přehrát ukázku' })).toBeVisible();
   await discardBySelectingRoot(page);
 
-  const pl = page.locator('.outline-question').filter({ hasText: 'Pravda / Lež' }).first();
-  await pl.click();
-  await expect(page.getByRole('heading', { name: 'Legacy: Pravda / Lež' })).toBeVisible();
+  await selectQuestion('Pravda / Lež');
+  await expect(page.locator('.content-form-heading')).toContainText('Legacy: Pravda / Lež');
   await expect(page.getByText('Starší typ Pravda / Lež')).toBeVisible();
   await expect(page.getByRole('radio', { name: 'Pravda' })).toBeVisible();
 
   await page.locator('.outline-round').first().locator('.outline-insert').last().click();
-  await page.getByRole('dialog', { name: /Přidat do osnovy/u }).getByRole('button', { name: 'Volná odpověď' }).click();
+  await picker.getByRole('button', { name: 'Volná odpověď' }).click();
   await page.getByLabel('Otázka *').fill('Nová syntetická volná otázka');
   await page.getByLabel('Správná odpověď *').fill('Nová syntetická odpověď');
   await expect(page.locator('.round-editor-preview')).toContainText('Nová syntetická volná otázka');
   await expect(page.locator('.outline-question.selected')).toContainText('Nová syntetická volná otázka');
-  await expect(page.locator('.outline-question')).toHaveCount(initialQuestionCount + 1);
+  await expect(questions).toHaveCount(initialQuestionCount + 1);
   await page.getByRole('button', { name: 'Uložit vše', exact: true }).click();
-  await expect(page.getByText('Uloženo', { exact: true })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Volná odpověď' })).toBeVisible();
+  await expect(page.locator('.save-state')).toHaveText('Uloženo', { timeout: 15_000 });
+  await expect(page.locator('.content-form-heading')).toContainText('Volná odpověď');
 
-  await page.getByRole('button', { name: 'Duplikovat', exact: true }).click();
-  await expect(page.locator('.outline-question')).toHaveCount(initialQuestionCount + 2);
-  await page.getByRole('button', { name: 'Posunout nahoru' }).click();
-  await expect(page.getByText('Uloženo', { exact: true })).toBeVisible();
+  const actions = page.locator('.question-actions');
+  const more = page.getByText('Duplikovat nebo přesunout otázku', { exact: true });
+  await more.click();
+  await actions.getByRole('button', { name: 'Duplikovat', exact: true }).click();
+  await expect(questions).toHaveCount(initialQuestionCount + 2, { timeout: 15_000 });
+  if (!await actions.isVisible()) await more.click();
+  const position = await questions.evaluateAll(items => items.findIndex(item => item.classList.contains('selected')));
+  expect(position).toBeGreaterThan(0);
+  await actions.getByRole('button', { name: 'Posunout nahoru' }).click();
+  await expect(questions.nth(position - 1)).toHaveClass(/selected/u, { timeout: 15_000 });
+  await expect(page.locator('.save-state')).toHaveText('Uloženo', { timeout: 15_000 });
 
   await page.getByLabel('Otázka *').fill('Rozepsaná změna před navigací');
   await expect(page.getByText('Neuložené změny', { exact: true })).toBeVisible();
@@ -135,7 +141,7 @@ test('round-first editor supports semantic editing and responsive panel navigati
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Struktura', exact: true }).click();
-  await expect(page.getByRole('complementary', { name: 'Struktura kvízu' })).toBeVisible();
+  await expect(outline).toBeVisible();
   await page.getByRole('button', { name: 'Obsah', exact: true }).click();
   await expect(page.locator('.round-editor-content')).toBeVisible();
   await page.getByRole('button', { name: 'Náhled', exact: true }).click();

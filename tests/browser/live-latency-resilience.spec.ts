@@ -66,12 +66,16 @@ test('recovers a projector after the initial Firestore transport fails while the
   }
 });
 
-test('clears a previously revealed slide when an active Firestore stream fails and resumes with fresh state', { tag: '@active-stream' }, async ({ browser, baseURL }, testInfo) => {
+for (const timing of ['observer', 'buffer', 'none'] as const) test(`clears an interrupted stream and resumes with fresh state (timing: ${timing})`, { tag: '@active-stream' }, async ({ browser, baseURL }, testInfo) => {
   const moderatorContext = await localContext(browser);
   const projectorContext = await localContext(browser);
   try {
     const { moderator, projectorUrl } = await startSession(moderatorContext, baseURL);
     const projector = await projectorContext.newPage();
+    if (timing !== 'observer') await projector.addInitScript(noTiming => {
+      Object.defineProperty(window, 'PerformanceObserver', { value: undefined });
+      if (noTiming) Object.defineProperty(performance, 'getEntriesByType', { value: () => [] });
+    }, timing === 'none');
     const safety = await watchProjection(projector, [question, imageQuestion], [questionImage], false);
     const connectivity = await monitorConnectivity(projector);
     const abortActiveListen = await allowListenAbort(projector);
@@ -90,7 +94,7 @@ test('clears a previously revealed slide when an active Firestore stream fails a
     await projector.route(isFirestoreListen, route => blocked ? route.abort('connectionfailed') : route.fallback());
 
     await projector.goto(projectorUrl);
-    await expect(projector.getByText('Čekáme na první slide')).toBeVisible();
+    await expect(projector.getByText('VÍTEJTE NA KVÍZU', { exact: true })).toBeVisible();
     await jumpToQuestion(moderator, 1);
     await expectPosition(moderator, 2);
     await expect(projector.getByText(question, { exact: true })).toBeVisible();
@@ -106,7 +110,7 @@ test('clears a previously revealed slide when an active Firestore stream fails a
     await abortActiveListen();
     await expect.poll(() => failedActiveRequests).toBeGreaterThan(0);
     const disconnected = projector.getByRole('heading', { name: 'Projektor není připojen' });
-    await expect(disconnected).toBeVisible({ timeout: 45_000 });
+    await expect(disconnected).toBeVisible({ timeout: timing === 'none' ? 15_000 : 5_000 });
     const clearedMs = Math.round(performance.now() - droppedAt);
     await expect(projector.getByText(answer, { exact: true })).toHaveCount(0);
     await expect(projector.locator(`img[src="${answerImage}"]`)).toHaveCount(0);
@@ -128,7 +132,7 @@ test('clears a previously revealed slide when an active Firestore stream fails a
     await safety.assertSafe();
     await endSession(moderator, projector);
     await safety.assertSafe();
-    const sample = { clearedMs, recoveryMs, failedActiveRequests, onlineOfflineEvents: 0 };
+    const sample = { timing, clearedMs, recoveryMs, failedActiveRequests, onlineOfflineEvents: 0 };
     await testInfo.attach('active-firestore-transport-recovery', { body: JSON.stringify(sample), contentType: 'application/json' });
     console.log(`Active Firestore transport recovery: ${JSON.stringify(sample)}`);
   } finally {
@@ -194,7 +198,7 @@ test('measures first-pass and repeated navigation and playback slices in a bound
     const projector = await context.newPage();
     const { assertSafe: assertNoAnswer } = await watchProjection(projector);
     await projector.goto(projectorUrl);
-    await expect(projector.getByText('Čekáme na první slide')).toBeVisible();
+    await expect(projector.getByText('VÍTEJTE NA KVÍZU', { exact: true })).toBeVisible();
     const videoPlayer = projector.locator('.projector-video-player');
     const videoPresentation = projector.locator('.video-presentation');
     const play = () => moderator.getByRole('button', { name: 'Play', exact: true }).click();
@@ -311,7 +315,7 @@ test('projects a committed navigation whose callable response is lost without cl
     const projector = await context.newPage();
     const { assertSafe: assertNoAnswer } = await watchProjection(projector);
     await projector.goto(projectorUrl);
-    await expect(projector.getByText('Čekáme na první slide')).toBeVisible();
+    await expect(projector.getByText('VÍTEJTE NA KVÍZU', { exact: true })).toBeVisible();
     await navigate(moderator);
     await expect(projector.getByRole('heading', { name: 'Začínáme' })).toBeVisible();
     await expect(trace(moderator)).toHaveAttribute('data-latency-revision', '1');

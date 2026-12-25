@@ -31,14 +31,15 @@ const select = async (page, index) => { await page.locator('.outline-round').fir
 const prompt = page => page.getByRole('textbox', { name: 'Otázka *', exact: true });
 const save = page => page.getByRole('button', { name: 'Uložit vše', exact: true }).click();
 
-async function dropRefreshAfterQuestionWrite(page) {
+async function dropRefreshAfterQuestionWrite(page, operation = 'updateQuizSlide', loseResponse = false) {
   const state = { writes: [], editorReads: 0, allowRefresh: false };
-  await page.route('**/updateQuizSlide', async route => {
+  await page.route('**/' + operation, async route => {
     if (route.request().method() !== 'POST') return route.continue();
     const { slideId, expectedRevision } = route.request().postDataJSON().data;
     const response = await route.fetch();
     expect(response.status()).toBe(200);
     state.writes.push({ slideId, expectedRevision });
+    if (loseResponse) return route.abort('failed');
     await route.fulfill({ response });
   });
   await page.route('**/readAccessData', route => {
@@ -81,6 +82,32 @@ test('browser offline before saving keeps the draft and reconnect writes it once
     await f.identity.dispose();
   }
 });
+
+for (const operation of ['reorderQuizQuestion', 'duplicateQuizSlide']) {
+  const copy = operation === 'duplicateQuizSlide';
+  test(`${copy ? 'lost copy acknowledgement' : 'confirmed move'} recovers with a read-only retry after a failed refresh`, async ({ page }) => {
+    const f = await fixture(page);
+    try {
+      await select(page, 0);
+      const network = await dropRefreshAfterQuestionWrite(page, operation, copy);
+      const rows = page.locator('[data-question-id]');
+      if (copy) {
+        await page.getByText('Duplikovat nebo přesunout otázku', { exact: true }).click();
+        await page.getByRole('button', { name: 'Duplikovat', exact: true }).click();
+      } else await rows.first().locator('.outline-question').press('Alt+ArrowDown');
+      await expect(page.locator('.round-editor-error')).toContainText(copy ? 'Změnu se nepodařilo ověřit' : 'Změny jsou uložené');
+      await expect(prompt(page)).toBeDisabled();
+      await expect(rows.first().locator('.outline-drag-handle')).toBeDisabled();
+      network.allowRefresh = true;
+      await page.getByRole('button', { name: 'Zkusit načíst znovu' }).click();
+      await expect(rows).toHaveCount(copy ? 3 : 2);
+      await expect(rows.first()).toHaveAttribute('data-question-id', copy ? 'a' : 'b');
+      await expect(prompt(page)).toBeEnabled();
+      expect(network.writes).toEqual([{ slideId: 'a', expectedRevision: 0 }]);
+      expect((await f.root.get()).data()).toMatchObject({ revision: 1, questionCount: copy ? 3 : 2 });
+    } finally { await f.identity.dispose(); }
+  });
+}
 
 test('an acknowledged save offers a read-only refresh retry after the editor read drops', async ({ page }) => {
   const f = await fixture(page);
@@ -172,10 +199,13 @@ test('failure after one acknowledged write preserves the other draft and retry s
     await save(page); await expect(page.locator('.save-state')).toHaveText('Uložení se nezdařilo');
     await expect(page.locator('.round-editor-error')).toContainText('Část změn je uložená'); await expect(prompt(page)).toHaveValue('b edited');
     expect((await f.root.get()).data().revision).toBe(1);
+    await select(page, 0); await expect(prompt(page)).toHaveValue('a edited');
+    await select(page, 1); await expect(prompt(page)).toHaveValue('b edited');
+    await prompt(page).fill('b corrected');
     await save(page); await expect(page.locator('.save-state')).toHaveText('Uloženo'); expect(requests).toEqual(['a','b','b']);
     expect((await f.root.get()).data().revision).toBe(2);
     await page.reload(); await select(page, 0); await expect(prompt(page)).toHaveValue('a edited');
-    await select(page, 1); await expect(prompt(page)).toHaveValue('b edited');
+    await select(page, 1); await expect(prompt(page)).toHaveValue('b corrected');
   } finally { await f.identity.dispose(); }
 });
 
@@ -307,19 +337,44 @@ test('quiz metadata and round title survive selection, and invalid inactive cont
   } finally { await f.identity.dispose(); }
 });
 
-test('discarding a new question from the header removes the temporary draft', async ({ page }) => {
+test('a partial answer link and time survive closing the section and switching questions', async ({ page }) => {
+  const f = await fixture(page);
+  try {
+    await select(page, 0);
+    const section = page.locator('details[data-preflight-field="answerYoutubeClip"]');
+    const url = page.getByLabel('Odkaz na ukázku odpovědi');
+    const start = page.getByLabel('Začátek ukázky odpovědi');
+    await section.locator('summary').click();
+    await url.fill('https://youtu.be/draft');
+    await start.fill('0:0');
+    await section.locator('summary').click();
+    await expect(url).toHaveCount(0);
+    await section.locator('summary').click();
+    await expect(url).toHaveValue('https://youtu.be/draft');
+    await select(page, 1);
+    await select(page, 0);
+    if (!await url.isVisible()) await section.locator('summary').click();
+    await expect(url).toHaveValue('https://youtu.be/draft');
+    await expect(start).toHaveValue('0:0');
+    await expect(section.getByRole('alert')).toBeVisible();
+    expect((await f.root.collection('slides').doc('a').get()).data().answerYoutubeClip).toBeUndefined();
+  } finally { await f.identity.dispose(); }
+});
+
+for (const keep of [false, true]) test(`${keep ? 'saving' : 'discarding'} a new question from the header removes the temporary draft`, async ({ page }) => {
   const f = await fixture(page);
   try {
     await page.locator('.outline-round').first().locator('.outline-insert').last().click();
     await page.getByRole('dialog', { name: 'Přidat do osnovy' }).getByRole('button', { name: 'Volná odpověď' }).click();
     await prompt(page).fill('Temporary question');
     await page.getByLabel('Další akce kvízu',{exact:true}).click();await page.getByRole('button', { name: 'Zahodit změny…', exact: true }).click();
-    await page.getByRole('button', { name: 'Pokračovat bez uložení' }).click();
+    await page.getByRole('button', { name: keep ? 'Uložit koncept a pokračovat' : 'Pokračovat bez uložení', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Zrušit novou otázku' })).toHaveCount(0);
     await expect(page.locator('.save-state')).toHaveText('Uloženo');
+    if (keep) await expect(prompt(page)).toHaveValue('Temporary question');
     await select(page, 0); await prompt(page).fill('Only existing question');
     await save(page); await expect(page.locator('.save-state')).toHaveText('Uloženo');
-    expect((await f.root.get()).data().slideCount).toBe(4);
+    expect((await f.root.get()).data().slideCount).toBe(keep ? 5 : 4);
     expect((await f.root.collection('slides').doc('a').get()).data().text).toBe('Only existing question');
   } finally { await f.identity.dispose(); }
 });

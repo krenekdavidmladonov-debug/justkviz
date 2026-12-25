@@ -1,3 +1,4 @@
+import { editorLinkEvents } from '../../app/lazyAdminRoute';
 import { scopeAllows } from '@filmovy-kviz/quiz-domain';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -135,7 +136,7 @@ export function QuizLibraryPage() {
                     <div className="quiz-library-row-actions-group">
                     {view === 'active' ? <>
                       <Link className="secondary-link" to={`/admin/quizzes/${quiz.id}`} aria-label={`Otevřít kvíz ${quiz.title}`}>Otevřít</Link>
-                      {can('quiz.edit') && inScope(quiz) && <Link className="secondary-link" to={`/admin/quizzes/${quiz.id}/edit`} aria-label={`Upravit kvíz ${quiz.title}`}>Upravit</Link>}
+                      {can('quiz.edit') && inScope(quiz) && <Link {...editorLinkEvents} className="secondary-link" to={`/admin/quizzes/${quiz.id}/edit`} aria-label={`Upravit kvíz ${quiz.title}`}>Upravit</Link>}
                       <DuplicateQuizButton quiz={quiz} />
                       {canDelete && inScope(quiz) && <button className="danger-button" aria-label={`Smazat kvíz ${quiz.title}`} onClick={() => { setNotice(null); setActionError(null); setDeleting(quiz); }}><TrashIcon /> Smazat</button>}
                     </> : canDelete && inScope(quiz) && <button className="secondary-button" disabled={restoring !== null} aria-label={`Obnovit kvíz ${quiz.title}`} onClick={() => void restore(quiz)}>{restoring === quiz.id ? 'Obnovuji…' : 'Obnovit'}</button>}

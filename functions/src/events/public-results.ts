@@ -1,3 +1,4 @@
+import { hasUnsafeText } from '../request-fields.js';
 import { eventDisposition } from '@filmovy-kviz/quiz-domain';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
@@ -10,13 +11,7 @@ const hash = (value: unknown): value is string => typeof value === 'string' && /
 function text(value: unknown, max: number, registrationName = false): string {
   if (typeof value !== 'string' || !value.trim() || value.length > max) throw unavailable();
   // Match the authoritative writers without normalizing immutable confirmed text.
-  // Registrations additionally reject C1; event metadata permits U+0080..U+009F.
-  const unsafe = [...value].some(character => {
-    const point = character.codePointAt(0)!;
-    return point <= 0x1f || point === 0x7f || (registrationName && point >= 0x80 && point <= 0x9f)
-      || (point >= 0x202a && point <= 0x202e) || (point >= 0x2066 && point <= 0x2069);
-  });
-  if (unsafe) throw unavailable();
+  if (hasUnsafeText(value, registrationName ? 'team' : 'event')) throw unavailable();
   return value;
 }
 

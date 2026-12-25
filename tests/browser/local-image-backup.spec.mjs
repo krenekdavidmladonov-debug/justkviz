@@ -240,7 +240,7 @@ async function livePopup(page, fixture, backupPath) {
     await expect(control(page)).toHaveAttribute('data-local-image-control-status', 'ready', { timeout: 180_000 });
   }
   const [projector] = await Promise.all([page.waitForEvent('popup'), page.getByRole('button', { name: 'Otevřít projektor', exact: true }).click()]);
-  await expect(projector.getByText('Čekáme na první slide', { exact: true })).toBeVisible();
+  await expect(projector.getByText('VÍTEJTE NA KVÍZU', { exact: true })).toBeVisible();
   return { sessionId, projector };
 }
 

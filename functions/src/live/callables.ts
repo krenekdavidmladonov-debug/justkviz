@@ -1,9 +1,10 @@
-import { loadSlidePromptImages } from './upcoming-images.js';
+import { expectedRevision, isObject, nonNegativeInteger, requiredId } from '../request-fields.js';
+import { loadSlidePromptImages, loadUpcomingImages } from './upcoming-images.js';
 import { assertPlayableQuizSource } from '../quizzes/playable.js';
-import { getApps, initializeApp } from 'firebase-admin/app';
-import { FieldValue, getFirestore, Timestamp, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
+import '../admin.js';
+import { FieldValue, getFirestore, Timestamp, type DocumentSnapshot, type DocumentReference, type Transaction } from 'firebase-admin/firestore';
 import { HttpsError, type CallableRequest } from 'firebase-functions/v2/https';
-import { accessActor, securedOnCall, runAccessTransaction } from '../access/authorization.js';
+import { type AccessRead, accessActor, securedOnCall, runAccessTransaction } from '../access/authorization.js';
 import { parseAnswerYoutubeClip, canHideInfoSlide, eventDisposition, resolveLegacySlideAppearance, normalizeResultPagination, parseShowCue } from '@filmovy-kviz/quiz-domain';
 import { verifiedOriginalYoutubeSource } from '../media/original-source.js';
 import { resolveOriginalImages } from '../media/original-images.js';
@@ -25,18 +26,14 @@ import type {
   PrivateSlide,
 } from './types.js';
 
-if (getApps().length === 0) initializeApp();
 const db = getFirestore();
 const callableOptions = { region: 'europe-west1', cors: true } as const;
 
-type StaffRole = 'admin' | 'moderator';
 type MutationKind =
   | 'go-to-slide' | 'next-slide' | 'previous-slide'
   | 'reveal-answer' | 'hide-answer' | 'select-recap-question'
   | 'play-media' | 'stop-media' | 'replay-media' | 'finish-media'
   | 'start-intro' | 'end-session';
-
-interface StaffActor { readonly uid: string; readonly role: StaffRole }
 
 interface ControlResponse {
   readonly sessionId: string;
@@ -50,13 +47,7 @@ interface ControlResponse {
   readonly revision: number;
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && !Array.isArray(value) && typeof value === 'object';
-}
-
-export function authorizeStaff(auth: CallableRequest<unknown>['auth']): StaffActor {
-  return accessActor(auth);
-}
+export { accessActor as authorizeStaff };
 
 function snapshotData(snapshot: DocumentSnapshot, location: string): Record<string, unknown> {
   const value: unknown = snapshot.data();
@@ -64,30 +55,9 @@ function snapshotData(snapshot: DocumentSnapshot, location: string): Record<stri
   return value;
 }
 
-function requiredId(data: unknown, field: string): string {
-  if (!isObject(data) || typeof data[field] !== 'string') throw new HttpsError('invalid-argument', `${field} is required.`);
-  const value = data[field];
-  if (value.length === 0 || value.length > 1_500 || value.includes('/')) throw new HttpsError('invalid-argument', `${field} is invalid.`);
-  return value;
-}
-
-function expectedRevision(data: unknown): number {
-  if (!isObject(data) || !Number.isInteger(data.expectedRevision) || (data.expectedRevision as number) < 0) {
-    throw new HttpsError('invalid-argument', 'expectedRevision must be a non-negative integer.');
-  }
-  return data.expectedRevision as number;
-}
-
 function requestedPosition(data: unknown): number {
   if (!isObject(data) || !Number.isInteger(data.position)) throw new HttpsError('invalid-argument', 'position must be an integer.');
   return data.position as number;
-}
-
-function requestedMediaGeneration(data: unknown): number {
-  if (!isObject(data) || !Number.isInteger(data.mediaGeneration) || (data.mediaGeneration as number) < 0) {
-    throw new HttpsError('invalid-argument', 'mediaGeneration must be a non-negative integer.');
-  }
-  return data.mediaGeneration as number;
 }
 
 function requestedPlaybackState(data: unknown): Extract<LiveMediaPlaybackState, 'ready' | 'playing' | 'error' | 'finished'> {
@@ -244,13 +214,13 @@ function mapError(error: unknown): never {
 
 export const createLiveSession = securedOnCall('createLiveSession', callableOptions, async (request): Promise<ControlResponse> => {
   try {
-    const actor = authorizeStaff(request.auth);
+    const actor = accessActor(request.auth);
     const quizId = requiredId(request.data, 'quizId');
     const quizRef = db.collection('quizzes').doc(quizId);
     const sessionRef = db.collection('sessions').doc();
     const publicRef = db.collection('publicSessions').doc(sessionRef.id);
-    return await runAccessTransaction(db, async (transaction) => {
-      const quizSnapshot = await transaction.get(quizRef);
+    return await runAccessTransaction(db, async (transaction, read) => {
+      const quizSnapshot = await read(quizRef);
       if (!quizSnapshot.exists) throw new LiveSessionError('not-found', 'Quiz was not found.');
       const quiz = snapshotData(quizSnapshot, 'Quiz');
       const slideCount = requiredNumber(quiz, 'slideCount', 'Quiz');
@@ -271,6 +241,17 @@ export const createLiveSession = securedOnCall('createLiveSession', callableOpti
   } catch (error) { return mapError(error); }
 });
 
+async function controlledSession(read: AccessRead, ref: DocumentReference, completeEvent = false) {
+  const session = parseSession(await read(ref));
+  const event = session.eventId ? (await read(db.doc('events/' + session.eventId))).data() : undefined;
+  const replayedCompletion = completeEvent && session.status === 'ended' && event?.lifecycleStatus === 'completed' && eventDisposition(event) === 'active';
+  if (session.eventId && (!event || event.liveSessionId !== session.sessionId || !isObject(event.quizAssignment)
+    || event.quizAssignment.snapshotId !== session.snapshotId || (!replayedCompletion && !['ready', 'live', 'finalizing'].includes(event.lifecycleStatus as string)))) {
+    throw new HttpsError('failed-precondition', 'Akce není dostupná.');
+  }
+  return { session, event, replayedCompletion };
+}
+
 async function mutateSession(request: CallableRequest<unknown>, kind: MutationKind): Promise<ControlResponse> {
   try {
     const completeEvent = isObject(request.data) && request.data.completeEvent === true;
@@ -280,26 +261,20 @@ async function mutateSession(request: CallableRequest<unknown>, kind: MutationKi
       const direction = requestedNavigationDirection(request.data);
       if (direction !== undefined) kind = direction === 1 ? 'next-slide' : 'previous-slide';
     }
-    const actor = authorizeStaff(request.auth);
+    const actor = accessActor(request.auth);
     const sessionId = requiredId(request.data, 'sessionId');
     const revision = expectedRevision(request.data);
     const requested = kind === 'go-to-slide' || kind === 'select-recap-question' ? requestedPosition(request.data) : undefined;
-    const finishGeneration = kind === 'finish-media' ? requestedMediaGeneration(request.data) : undefined;
+    const finishGeneration = kind === 'finish-media' ? nonNegativeInteger(request.data, 'mediaGeneration') : undefined;
     const mode = kind === 'play-media' && isObject(request.data) ? request.data.mode : undefined;
     if (mode !== undefined && mode !== 'clip' && mode !== 'original' && mode !== 'answer') throw new HttpsError('invalid-argument', 'Unsupported playback mode.');
     const sessionRef = db.collection('sessions').doc(sessionId);
     const publicRef = db.collection('publicSessions').doc(sessionId);
-    return await runAccessTransaction(db, async (transaction) => {
-      const session = parseSession(await transaction.get(sessionRef));
-      const boundEvent = session.eventId ? (await transaction.get(db.doc('events/' + session.eventId))).data() : undefined;
-      if (session.eventId) {
-        const event = boundEvent;
-        const replayedCompletion = completeEvent && session.status === 'ended' && event?.lifecycleStatus === 'completed' && eventDisposition(event) === 'active';
-        if (!event || event.liveSessionId !== sessionId || !isObject(event.quizAssignment) || event.quizAssignment.snapshotId !== session.snapshotId || (!replayedCompletion && !['ready', 'live', 'finalizing'].includes(event.lifecycleStatus as string))) throw new HttpsError('failed-precondition', 'Akce není dostupná.');
-        if (replayedCompletion) {
-          if (revision !== session.revision && revision !== session.revision - 1) throw new LiveSessionError('aborted', 'Live session changed.');
-          return response(session);
-        }
+    return await runAccessTransaction(db, async (transaction, read) => {
+      const { session, event: boundEvent, replayedCompletion } = await controlledSession(read, sessionRef, completeEvent);
+      if (replayedCompletion) {
+        if (revision !== session.revision && revision !== session.revision - 1) throw new LiveSessionError('aborted', 'Live session changed.');
+        return response(session);
       }
       let closing: Awaited<ReturnType<typeof eventSessions>> | undefined;
       let eventRevision = 0, capabilityVersion = 0;
@@ -330,15 +305,22 @@ async function mutateSession(request: CallableRequest<unknown>, kind: MutationKi
         if (!Number.isInteger(position) || position < 1 || position > session.slideCount) {
           throw new LiveSessionError('invalid-argument', 'Slide position is outside the quiz range.');
         }
-        slide = await loadSlide(transaction, session.quizId, position, session.snapshotId);
+        const [target, upcomingImages] = await Promise.all([
+          loadSlide(transaction, session.quizId, position, session.snapshotId),
+          loadSlidePromptImages(db, transaction, session, position),
+        ]);
+        slide = { ...target, upcomingImages };
         if (slide.hidden === true && canHideInfoSlide(slide)) throw new LiveSessionError('failed-precondition', 'Hidden information slide cannot be published.');
         action = { type: 'go-to-slide', position, slideId: slide.id };
       } else if (kind === 'select-recap-question') {
         if (session.presentationMode !== 'recap' || session.currentSlidePosition < 1) {
           throw new LiveSessionError('failed-precondition', 'Recap mode is not active.');
         }
-        const recap = await loadSlide(transaction, session.quizId, session.currentSlidePosition, session.snapshotId);
-        slide = await loadSlide(transaction, session.quizId, requested!, session.snapshotId);
+        const [recap, question] = await Promise.all([
+          loadSlide(transaction, session.quizId, session.currentSlidePosition, session.snapshotId),
+          loadSlide(transaction, session.quizId, requested!, session.snapshotId),
+        ]);
+        slide = question;
         if (recap.kind.toLowerCase() !== 'recap' || !slide.isQuestion || slide.position >= recap.position
           || (recap.roundId !== undefined && slide.roundId !== recap.roundId)) {
           throw new LiveSessionError('failed-precondition', 'Question does not belong to the active recap.');
@@ -350,10 +332,10 @@ async function mutateSession(request: CallableRequest<unknown>, kind: MutationKi
         slide = await loadSlide(transaction, session.quizId, position, session.snapshotId);
         action = kind === 'play-media' ? { type: kind, ...(mode === undefined ? {} : { mode }) } : { type: kind };
       }
-      if (slide) slide = { ...slide, upcomingImages: await loadSlidePromptImages(db, transaction, session, slide.position) };
       const { interimResults, ...presentationSession } = session; void interimResults;
       const now = Timestamp.now();
       const updated = applyLiveSessionAction(presentationSession, action, revision, actor.uid, now, slide);
+      if (slide && !slide.upcomingImages) slide = { ...slide, upcomingImages: await loadUpcomingImages(db, transaction, updated) };
       if (closing && session.eventId) {
         closeSessions(transaction, closing.filter(row => row.session.sessionId !== sessionId), actor.uid);
         transaction.update(db.doc('events/' + session.eventId), { lifecycleStatus: 'completed', revision: eventRevision,
@@ -377,25 +359,20 @@ async function mutateSession(request: CallableRequest<unknown>, kind: MutationKi
 
 export const reportMediaPlayback = securedOnCall('reportMediaPlayback', callableOptions, async (request): Promise<ControlResponse> => {
   try {
-    const actor = authorizeStaff(request.auth);
+    const actor = accessActor(request.auth);
     const sessionId = requiredId(request.data, 'sessionId');
-    const generation = requestedMediaGeneration(request.data);
+    const generation = nonNegativeInteger(request.data, 'mediaGeneration');
     const playbackState = requestedPlaybackState(request.data);
     const sessionRef = db.collection('sessions').doc(sessionId);
     const publicRef = db.collection('publicSessions').doc(sessionId);
-    return await runAccessTransaction(db, async (transaction) => {
-      const session = parseSession(await transaction.get(sessionRef));
-      if (session.eventId) {
-        const event = (await transaction.get(db.doc('events/' + session.eventId))).data();
-        if (!event || event.liveSessionId !== sessionId || !isObject(event.quizAssignment) || event.quizAssignment.snapshotId !== session.snapshotId || !['ready', 'live', 'finalizing'].includes(event.lifecycleStatus as string)) throw new HttpsError('failed-precondition', 'Akce není dostupná.');
-      }
+    return await runAccessTransaction(db, async (transaction, read) => {
+      const { session } = await controlledSession(read, sessionRef);
       if (session.interimResults || session.finalReveal?.visible || session.status !== 'active' || generation !== session.mediaGeneration) {
         throw new LiveSessionError('aborted', 'A stale media callback was ignored.');
       }
       const position = session.presentationMode === 'recap' ? session.recapQuestionPosition : session.currentSlidePosition;
       if (position === undefined || position < 1) throw new LiveSessionError('failed-precondition', 'There is no active presentation slide.');
-      const slide = { ...await loadSlide(transaction, session.quizId, position, session.snapshotId),
-        upcomingImages: await loadSlidePromptImages(db, transaction, session, position) };
+      const slide = await loadSlide(transaction, session.quizId, position, session.snapshotId);
       if (!(session.answerRevealed && session.mediaPlaybackMode === 'answer' && slide.isQuestion && slide.answerYoutubeClip)
         && !['audio', 'music', 'video', 'youtube'].includes(slide.kind.toLowerCase())) {
         throw new LiveSessionError('failed-precondition', 'The active slide has no playable media.');
@@ -403,8 +380,9 @@ export const reportMediaPlayback = securedOnCall('reportMediaPlayback', callable
       const now = Timestamp.now();
       const updated = applyMediaPlaybackReport(session, playbackState, generation, actor.uid, now);
       if (updated === session) return response(session);
+      const upcomingImages = await loadUpcomingImages(db, transaction, updated);
       transaction.set(sessionRef, updated);
-      transaction.set(publicRef, buildPublicSessionState(updated, slide));
+      transaction.set(publicRef, buildPublicSessionState(updated, { ...slide, upcomingImages }));
       return response(updated);
     });
   } catch (error) { return mapError(error); }

@@ -71,7 +71,7 @@ it('accepts only MP4 video within 25 MiB and leaves image/audio MIME separation 
 it('permits ready video only in normalized video roles and checks kind, quiz, status and size', async () => {
   let data: Record<string, unknown> = { quizId: 'quiz-1', kind: 'video', status: 'ready', contentType: 'video/mp4', size: 20,
     generation: 'drive:' + 'c'.repeat(64), storageBackend: 'drive', drive: { ownerUid: 'owner', connectionGeneration: 1, file: { id: 'synthetic-private-id' } } };
-  const transaction = { get: () => Promise.resolve({ data: () => data }) } as unknown as Parameters<typeof assertQuizAssets>[0];
+  const transaction = { getAll: (path: string) => Promise.resolve([{ id: path.split('/').at(-1), data: () => data }]) } as unknown as Parameters<typeof assertQuizAssets>[0];
   const db = { doc: (path: string) => path } as unknown as Parameters<typeof assertQuizAssets>[1];
   const bind = (slides: Record<string, unknown>[]) => assertQuizAssets(transaction, db, 'quiz-1', slides);
   for (const kind of ['video', 'youtube']) await expect(bind([{ kind, mediaSource: source }])).resolves.toBeUndefined();

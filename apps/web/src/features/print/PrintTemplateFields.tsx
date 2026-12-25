@@ -20,6 +20,7 @@ export function PrintTemplateFields({ value, disabled, onChange }: PrintTemplate
   const [preview, setPreview] = useState<(typeof previews)[number]['id']>('player');
   const layout = value.layout ?? 'comfortable';
   const image = preview === 'player' ? `player-${layout === 'compact' ? 'compact' : 'standard'}` : preview;
+  const sampleUrl = `/print-samples/${image}.png?brand=jk-v1`;
   const label = previews.find(item => item.id === preview)!.label;
 
   return <section className="print-template-settings print-editor-simple" aria-label="Vzhled tiskových archů">
@@ -34,8 +35,8 @@ export function PrintTemplateFields({ value, disabled, onChange }: PrintTemplate
       {previews.map(item => <button key={item.id} type="button" aria-pressed={preview === item.id} onClick={() => setPreview(item.id)}>{item.label}</button>)}
     </div>
     <figure className="print-editor-preview">
-      <figcaption><strong>{label}</strong><span>Ukázka vzhledu — vzorová data · <a href={`/print-samples/${image}.png?brand=jk-v1`} target="_blank" rel="noopener noreferrer">Zvětšit ukázku</a></span></figcaption>
-      <img src={`/print-samples/${image}.png?brand=jk-v1`} alt={`${label} — ukázka vzhledu se vzorovými daty`} />
+      <figcaption><strong>{label}</strong><span>Ukázka vzhledu — vzorová data · <a href={sampleUrl} target="_blank" rel="noopener noreferrer">Zvětšit ukázku</a></span></figcaption>
+      <img src={sampleUrl} alt={`${label} — ukázka vzhledu se vzorovými daty`} />
     </figure>
     <p className="field-help">PDF vašeho kvízu vytvoříte z připravené akce. <a href="/admin/events">Otevřít akce a tiskové centrum</a></p>
     <p className="field-help">Již připravená akce převezme změnu vzhledu až po novém připravení kvízu.</p>

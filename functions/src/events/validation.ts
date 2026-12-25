@@ -1,23 +1,10 @@
+import { hasUnsafeText, isObject } from '../request-fields.js';
+export { expectedRevision, isObject, requiredId } from '../request-fields.js';
 import { HttpsError } from 'firebase-functions/v2/https';
 
 import { validateEventConfiguration } from './model.js';
 import type { EventConfigurationInput } from './types.js';
 import { requestedEventPricing } from './pricing.js';
-
-export function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && !Array.isArray(value) && typeof value === 'object';
-}
-
-export function requiredId(data: unknown, field: string): string {
-  if (!isObject(data) || typeof data[field] !== 'string') {
-    throw new HttpsError('invalid-argument', `${field} is required.`);
-  }
-  const value = data[field];
-  if (value.length === 0 || value.length > 1_500 || value.includes('/')) {
-    throw new HttpsError('invalid-argument', `${field} is invalid.`);
-  }
-  return value;
-}
 
 export function requestedEventCreationRequestId(data: unknown): string | undefined {
   if (!isObject(data)) throw new HttpsError('invalid-argument', 'Event creation request is required.');
@@ -26,13 +13,6 @@ export function requestedEventCreationRequestId(data: unknown): string | undefin
     throw new HttpsError('invalid-argument', 'requestId is invalid.');
   }
   return data.requestId;
-}
-
-export function expectedRevision(data: unknown, field = 'expectedRevision'): number {
-  if (!isObject(data) || !Number.isInteger(data[field]) || (data[field] as number) < 0) {
-    throw new HttpsError('invalid-argument', `${field} must be a non-negative integer.`);
-  }
-  return data[field] as number;
 }
 
 export function requestedBoolean(data: unknown, field: string): boolean {
@@ -46,13 +26,7 @@ function boundedString(value: unknown, field: string, maximum: number, allowEmpt
   if (typeof value !== 'string' || value.length > maximum || (!allowEmpty && value.trim() === '')) {
     throw new HttpsError('invalid-argument', `${field} is invalid.`);
   }
-  const unsupportedCodePoint = [...value].some((character) => {
-    const codePoint = character.codePointAt(0)!;
-    return codePoint <= 31 || codePoint === 127
-      || (codePoint >= 0x202a && codePoint <= 0x202e)
-      || (codePoint >= 0x2066 && codePoint <= 0x2069);
-  });
-  if (unsupportedCodePoint) {
+  if (hasUnsafeText(value, 'event')) {
     throw new HttpsError('invalid-argument', `${field} contains unsupported control characters.`);
   }
   return value.trim();

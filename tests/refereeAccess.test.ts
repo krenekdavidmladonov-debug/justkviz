@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import jsQR from 'jsqr';
 import { PNG } from 'pngjs';
-import { refereeUrl, refereeQr } from '../apps/web/src/features/referee/sharing';
+import { refereeUrl, refereeQr } from '../apps/web/src/features/events/registrationSharing';
 
 describe('private referee QR', () => {
   test('uses the canonical live origin even when generated on the older hosting address', () => {

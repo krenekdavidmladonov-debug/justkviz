@@ -6,12 +6,10 @@ import { mediaDiagnosticDelayMs, type MediaDiagnosticReason } from '../presentat
 import { quizMediaReadFailure, readQuizMediaBlob } from './mediaApi';
 import type { ImageTiming } from '../presentation/mediaTiming';
 import { LocalProjectorMediaContext, localProjectorMediaEpoch } from './LocalProjectorMediaContext';
-import { localProjectorImageEligible, watchProjectorQuestionImage } from './localProjectorMedia';
 import { notifyLocalProjectorMediaUsed } from '../live/localMediaBackupRelay';
-import type { LocalProjectorMediaAuthority } from '../live/localMediaBackupAuthority';
 import type { PublicLiveState } from '../live/types';
-import type { LocalImageAuthority, LocalImageRole } from '@filmovy-kviz/quiz-domain';
-import { localImageEligible, watchProjectorImage } from './localImageProjector';
+import type { LocalImageRole } from '@filmovy-kviz/quiz-domain';
+import { selectProjectorImage, watchProjectorImage, type ProjectorImageAuthority, type ProjectorImagePilot } from './localImageProjector';
 import { notifyLocalImageUsed } from '../live/localImageRelay';
 import { OfflineMediaContext } from './OfflineMediaContext';
 
@@ -26,15 +24,9 @@ type AssetImageProps = {
   mediaRole?: LocalImageRole | undefined;
 };
 
-type ProjectorImagePilot = { kind: 'multi-image' | 'legacy'; state: PublicLiveState };
-
 function selectProjectorImagePilot(state: PublicLiveState | null, { source, sessionId, mediaRole }: AssetImageProps): ProjectorImagePilot | undefined {
   if (!state || sessionId !== state.sessionId || !mediaRole || !parseQuizAsset(source)) return undefined;
-  if (localImageEligible(state, source, mediaRole)) return { kind: 'multi-image', state };
-  if (mediaRole === 'question-image' && typeof window !== 'undefined'
-    && new URLSearchParams(window.location.search).get('backupPilot') === '1'
-    && localProjectorImageEligible(state, source)) return { kind: 'legacy', state };
-  return undefined;
+  return selectProjectorImage(state, source, mediaRole);
 }
 
 export function AssetImage(props: AssetImageProps) {
@@ -51,10 +43,8 @@ function ResolvedAssetImage({
   const observationEpoch = useRef(preflightImageObservationEpoch());
   const snapshotId = useContext(SnapshotMediaContext);
   const offline = useContext(OfflineMediaContext);
-  const imageState = pilot?.kind === 'multi-image' ? pilot.state : null;
-  const localState = pilot?.kind === 'legacy' ? pilot.state : null;
   const localEpoch = pilot ? localProjectorMediaEpoch(pilot.state) : undefined;
-  const [loaded, setLoaded] = useState<{ source: string; sessionId?: string | undefined; snapshotId?: string | undefined; url: string; mediaSource?: 'online' | 'local'; authority?: LocalProjectorMediaAuthority | LocalImageAuthority | undefined }>();
+  const [loaded, setLoaded] = useState<{ source: string; sessionId?: string | undefined; snapshotId?: string | undefined; url: string; mediaSource?: 'online' | 'local'; authority?: ProjectorImageAuthority | undefined }>();
   const [failure, setFailure] = useState<string>();
   const [retry, setRetry] = useState(0);
   const image = useRef<HTMLImageElement>(null);
@@ -85,6 +75,7 @@ function ResolvedAssetImage({
     const abort = new AbortController();
     request.current = abort;
     const measure = timing.current;
+    const measureStage = measure && ((stage: ImageTiming) => { if (!abort.signal.aborted) measure(stage); });
     let objectUrl: string | undefined;
     if (diagnostic.current) {
       if (!owned && !isSafeHttpUrl(source)) { reportDiagnostic('source-unavailable'); measure?.('image-error'); }
@@ -92,7 +83,7 @@ function ResolvedAssetImage({
         reportDiagnostic('slow-load');
       }, mediaDiagnosticDelayMs);
     }
-    const timeout = owned && !localState && !imageState ? window.setTimeout(() => {
+    const timeout = owned && !pilot ? window.setTimeout(() => {
       window.clearTimeout(slowTimer.current);
       abort.abort();
       if (request.current === abort) request.current = undefined;
@@ -100,7 +91,7 @@ function ResolvedAssetImage({
       reportDiagnostic(navigator.onLine === false ? 'offline' : 'timeout');
       measure?.('image-error');
     }, 15_000) : undefined;
-    const acceptBlob = (blob: Blob, mediaSource: 'online' | 'local' = 'online', authority?: LocalProjectorMediaAuthority | LocalImageAuthority) => {
+    const acceptBlob = (blob: Blob, mediaSource: 'online' | 'local' = 'online', authority?: ProjectorImageAuthority) => {
       if (abort.signal.aborted) return;
       window.clearTimeout(timeout);
       setFailure(undefined);
@@ -123,18 +114,11 @@ function ResolvedAssetImage({
       window.clearTimeout(timeout);
       setLoaded({ source, sessionId, snapshotId, url: offline.localFile(source).url, mediaSource: 'local' });
     } else if (owned && offline) void offline.resolve(source,abort.signal).then(blob=>acceptBlob(blob,'local')).catch(rejectBlob);
-    else if (owned && imageState && mediaRole) watchProjectorImage({
-      state: imageState, reference: source, role: mediaRole, signal: abort.signal,
-      onImage: acceptBlob, onFailure: rejectBlob,
-      onTiming: measure && (stage => { if (!abort.signal.aborted) measure(stage); }),
+    else if (owned && pilot) watchProjectorImage({
+      pilot, reference: source, signal: abort.signal, onImage: acceptBlob, onFailure: rejectBlob, onTiming: measureStage,
     });
-    else if (owned && localState) watchProjectorQuestionImage({
-      state: localState, reference: source, signal: abort.signal, onImage: acceptBlob, onFailure: rejectBlob,
-      onTiming: measure && (stage => { if (!abort.signal.aborted) measure(stage); }),
-    });
-    else if (owned) void readQuizMediaBlob(source, abort.signal, sessionId, snapshotId, measure && (stage => {
-      if (!abort.signal.aborted) measure(stage);
-    })).then(blob => acceptBlob(blob)).catch(rejectBlob);
+    else if (owned) void readQuizMediaBlob(source, abort.signal, sessionId, snapshotId, measureStage)
+      .then(blob => acceptBlob(blob)).catch(rejectBlob);
     return () => {
       abort.abort();
       if (request.current === abort) request.current = undefined;

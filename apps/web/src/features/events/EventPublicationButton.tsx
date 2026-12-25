@@ -1,3 +1,4 @@
+import { useModalDialog } from '../../ui/useModalDialog';
 import { eventDisposition, eventOperational } from '@filmovy-kviz/quiz-domain';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -11,7 +12,7 @@ import './eventPublication.css';
 export function EventPublicationButton({ event, onChanged, disabled = false }: { event: EventRecord; onChanged: (event: EventRecord) => void; disabled?: boolean }) {
   const { can } = useAuth();
   const [confirmation, setConfirmation] = useState<{ event: EventRecord; published: boolean } | null>(null), [pending, setPending] = useState(false), [error, setError] = useState<string | null>(null);
-  const dialog = useRef<HTMLDialogElement>(null), busy = useRef(false), latestEvent = useRef(event), titleId = useId();
+  const busy = useRef(false), latestEvent = useRef(event), titleId = useId();
   latestEvent.current = event;
   const target = !event.registrationPublished;
   const canOpen = eventOperational(event) && event.startsAt.getTime() > Date.now();
@@ -21,15 +22,9 @@ export function EventPublicationButton({ event, onChanged, disabled = false }: {
   const currentRegistration = registrationPresentation(event);
   const canReopen = event.registrationPublished && canOpen && ['scheduled', 'closed'].includes(currentRegistration.status);
   const capacityFull = event.teamCapacity > 0 && event.acceptedTeams >= event.teamCapacity;
-  const confirming = confirmation !== null;
   const stale = confirmation !== null && (confirmation.event.id !== event.id || confirmation.event.revision !== event.revision || confirmation.event.registrationPublished !== event.registrationPublished);
   useEffect(() => { if (stale && !busy.current) setConfirmation(null); }, [stale]);
-  useEffect(() => {
-    if (!confirming) return;
-    const modal = dialog.current, previous = document.activeElement;
-    modal?.showModal();
-    return () => { modal?.close(); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
-  }, [confirming]);
+  const dialog = useModalDialog(confirmation !== null);
   const submit = async () => {
     if (busy.current || !permitted || disabled || !confirmation || stale) return;
     if (confirmation.published && (!eventOperational(event) || !(event.startsAt.getTime() > Date.now()))) {

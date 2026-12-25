@@ -1,27 +1,38 @@
 import { useEffect, useRef, useState } from 'react';
 import type { OfflineScore } from '@filmovy-kviz/quiz-domain';
+import type { RoundScoreRequest } from '../scoring/api';
 import { RoundScoreForm } from '../scoring/RoundScoreForm';
 import type { ScoreHistory } from '../scoring/model';
 import type { Archive } from './portableModel';
 import '../scoring/scoring.css';
 
 type Entry = OfflineScore & { history?: ScoreHistory[] };
-export type Sheet = { entries: readonly Entry[]; warning?: string };
-const key = (data: Archive) => 'justkviz:portable:' + data.exportId;
-export function restore(data: Archive): Sheet {
+export type Sheet = { entries: readonly Entry[]; warning?: string; pending?: readonly Entry[]; conflict?: boolean };
+export const sheetKey = (data: Archive) => 'justkviz:portable:' + data.exportId;
+export function restore(data: Archive, previous?: Sheet): Sheet {
   try {
-    const json = localStorage.getItem(key(data));
-    if (!json) return { entries: data.scores };
+    const json = localStorage.getItem(sheetKey(data));
+    if (!json) return previous ?? { entries: data.scores };
     const entries = JSON.parse(json) as Entry[];
-    if (entries.length !== data.scores.length || !data.scores.every((base, index) => {
+    if (!Array.isArray(entries) || entries.length !== data.scores.length || !data.scores.every((base, index) => {
       const row = entries[index];
-      return row && row.roundId === base.roundId && row.teamId === base.teamId &&
+      return row && (row.history === undefined || Array.isArray(row.history)) && row.roundId === base.roundId && row.teamId === base.teamId &&
         Number.isSafeInteger(row.revision) && row.revision >= base.revision &&
         (row.halfPoints === null || (Number.isSafeInteger(row.halfPoints) && row.halfPoints >= 0));
     })) throw Error();
-    return { entries };
+    // A failed write and a successful write in another tab can have the same revision.
+    const base = previous?.pending;
+    if (!base || !previous) return { entries };
+    const merged = entries.slice();
+    for (const [i, row] of previous.entries.entries()) {
+      if (row.revision === base[i]!.revision) continue;
+      if (entries[i]!.revision !== base[i]!.revision) return { ...previous, conflict: true,
+        warning: 'Jiné okno změnilo stejné body. Tato verze je pouze v paměti. Před zavřením zvolte Uložit výsledky a uschovejte JSON.' };
+      merged[i] = row;
+    }
+    return { entries: merged, pending: entries, warning: previous.warning };
   } catch {
-    return { entries: data.scores, warning: 'Místní body se nepodařilo načíst. Zobrazuji původní stav ZIPu. Zkontrolujte poslední uložený JSON.' };
+    return previous ?? { entries: data.scores, warning: 'Místní body se nepodařilo načíst. Zobrazuji původní stav ZIPu. Zkontrolujte poslední uložený JSON.' };
   }
 }
 export function exportSheet(data: Archive, sheet: Sheet) {
@@ -54,6 +65,38 @@ export function PortableScores({ data, sheet, onSave, onClose, initialRound }: {
   }, [dirty]);
   const canLeave = () => !pending && (!dirty || window.confirm('Zahodit neuložené body tohoto kola?'));
   const close = () => { if (canLeave()) onClose(); };
+  async function saveRound(request: RoundScoreRequest) {
+    const changes = new Map(request.scores.map(c => [c.teamId, c]));
+    const save = () => {
+      const changed: Entry[] = [], conflicts: Entry[] = [];
+      const current = restore(data, sheet);
+      const entries = current.entries.map(e => {
+        const change = e.roundId === roundId && changes.get(e.teamId);
+        if (!change) return e;
+        if (change.expectedRevision !== e.revision) { conflicts.push(e); return e; }
+        const row = { halfPoints: change.halfPoints, revision: e.revision + 1 };
+        const next = { ...e, ...row, history: [{ ...row, previousHalfPoints: e.halfPoints, reason: change.reason,
+          actorLabel: 'Offline', createdAt: new Date().toLocaleString('cs-CZ') }, ...e.history ?? []] };
+        changed.push(next);
+        return next;
+      });
+      if (conflicts.length) throw Object.assign(new Error(), { code: 'functions/aborted', details: { scores: conflicts } });
+      let next: Sheet = current.conflict ? { ...current, entries } : { entries };
+      try {
+        if (!current.conflict) localStorage.setItem(sheetKey(data), JSON.stringify(entries));
+      } catch {
+        next = { entries, pending: current.pending ?? current.entries,
+          warning: 'Body jsou pouze v paměti. Před zavřením okna zvolte Uložit výsledky a uschovejte JSON.' };
+      }
+      onSave(next);
+      return { scores: changed };
+    };
+    try { return navigator.locks ? await navigator.locks.request(sheetKey(data), save) : save(); }
+    catch (error) {
+      if (error instanceof DOMException && error.name === 'SecurityError') return save();
+      throw error;
+    }
+  }
   return <dialog className="team-tool-dialog" style={{ width: 'min(900px, 95vw)' }} ref={modal}
     onKeyDown={event => event.stopPropagation()} onCancel={event => { event.preventDefault(); close(); }}>
     <div className="team-tool-actions">
@@ -70,22 +113,7 @@ export function PortableScores({ data, sheet, onSave, onClose, initialRound }: {
       <RoundScoreForm key={roundId} eventId={data.eventId} snapshotId={data.exportId} roundId={roundId} roundTitle={round.title}
         questionCount={data.slides.filter(s => s.roundId === roundId && s.question).length}
         teams={data.teams} scores={scores} disabled={false} onDirty={setDirty} onPending={setPending}
-        transport={{ local: true, history: (_, id) => Promise.resolve(scores[id]?.history ?? []),
-          save: request => {
-            const changes = new Map(request.scores.map(c => [c.teamId, c]));
-            const entries = sheet.entries.map(e => {
-              const change = e.roundId === roundId && changes.get(e.teamId);
-              if (!change) return e;
-              const row = { halfPoints: change.halfPoints, revision: e.revision + 1 };
-              return { ...e, ...row, history: [{ ...row, previousHalfPoints: e.halfPoints, reason: change.reason,
-                actorLabel: 'Offline', createdAt: new Date().toLocaleString('cs-CZ') }, ...e.history ?? []] };
-            });
-            let warning;
-            try { localStorage.setItem(key(data), JSON.stringify(entries)); }
-            catch { warning = 'Body jsou pouze v paměti. Před zavřením okna zvolte Uložit výsledky a uschovejte JSON.'; }
-            onSave({ entries, warning });
-            return Promise.resolve({ scores: entries.filter(e => e.roundId === roundId && changes.has(e.teamId)) });
-          } }} />
+        transport={{ local: true, save: saveRound, history: (_, id) => Promise.resolve(scores[id]?.history ?? []) }} />
     </section>
   </dialog>;
 }

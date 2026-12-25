@@ -1,3 +1,4 @@
+import { editorLinkEvents } from '../../app/lazyAdminRoute';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 
@@ -89,7 +90,7 @@ export function QuizDetailPage() {
           </dl>
           <LiveStartButton quizId={quiz.id} />
           <Link className="secondary-link" to={`/admin/quizzes/${encodeURIComponent(quiz.id)}/readiness`}>Zkontrolovat připravenost</Link>
-          <Link className="secondary-link" to={`/admin/quizzes/${encodeURIComponent(quiz.id)}/edit`}>Otevřít editor</Link>
+          <Link {...editorLinkEvents} className="secondary-link" to={`/admin/quizzes/${encodeURIComponent(quiz.id)}/edit`}>Otevřít editor</Link>
           <DuplicateQuizButton quiz={quiz} />
         </div>
       </header>

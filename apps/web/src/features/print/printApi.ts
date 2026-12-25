@@ -1,16 +1,6 @@
-import { emulatorEndpoint } from '../../services/firebase/emulatorEndpoint';
-import { getFirebaseAppContext } from '../../services/firebase/app';
+import { printArtifactEndpoint } from '../../services/firebase/mediaEndpoint';
 import { getFirebaseAuth } from '../../services/firebase/auth';
 import type { PrintArtifactBlob, PrintOptions } from './types';
-
-function endpointUrl(): string {
-  const { config } = getFirebaseAppContext();
-  const projectId = config.options.projectId;
-  if (!projectId) throw new Error('Chybí Firebase project ID.');
-  return config.useEmulators
-    ? `${emulatorEndpoint(projectId, 'FUNCTIONS').origin}/${projectId}/europe-west1/generatePrintArtifact`
-    : `https://europe-west1-${projectId}.cloudfunctions.net/generatePrintArtifact`;
-}
 
 function responseFilename(header: string | null): string {
   const match = /filename="?([^";]+)"?/iu.exec(header ?? '');
@@ -32,7 +22,7 @@ export async function generatePrintArtifact(eventId: string, options: PrintOptio
   if (!user) throw new Error('Přihlášení je vyžadováno.');
   const token = await user.getIdToken();
   signal?.throwIfAborted();
-  const response = await fetch(endpointUrl(), {
+  const response = await fetch(printArtifactEndpoint(), {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,

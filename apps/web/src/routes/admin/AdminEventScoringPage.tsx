@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { GuideLink } from '../../ui/GuideLink';
-import { Link, useBlocker, useParams } from 'react-router-dom';
-import { loadRounds, watchRoster, watchScores, watchScoringEvent } from '../../features/scoring/api';
+import { Link, useParams } from 'react-router-dom';
+import { loadHistory, loadRounds, saveRoundScores, watchRoster, watchScores, watchScoringEvent } from '../../features/scoring/api';
 import { emptyScore, type Score, type ScoreRound } from '../../features/scoring/model';
+import { useScoreNavigation } from '../../features/scoring/useScoreNavigation';
 import { RoundScoreForm } from '../../features/scoring/RoundScoreForm';
 import { useAuth } from '../../auth/AuthProvider';
 import '../../features/scoring/scoring.css';
@@ -26,25 +27,8 @@ function AdminEventScoringEvent({ eventId }: { readonly eventId: string }) {
   const [teams, setTeams] = useState<{ id: string; name: string; accepted: boolean }[]>([]);
   const [scores, setScores] = useState<Record<string, Score>>({});
   const [scoresLoaded, setScoresLoaded] = useState(false);
-  const [hasDirty, setDirty] = useState(false);
-  const [pending, setPending] = useState(false);
-  const pendingWrite = useRef(false);
   const [error, setError] = useState('');
-  const blocker = useBlocker(hasDirty || pending);
-  const onDirty = useCallback((value: boolean) => setDirty(value), []);
-  const onPending = useCallback((value: boolean) => { pendingWrite.current = value; setPending(value); }, []);
-  useEffect(() => {
-    if (blocker.state === 'blocked') {
-      if (!pendingWrite.current && window.confirm('Máte neuložené body. Opravdu odejít a zahodit změny?')) blocker.proceed();
-      else blocker.reset();
-    }
-  }, [blocker]);
-  useEffect(() => {
-    if (!hasDirty && !pending) return;
-    const beforeUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
-    window.addEventListener('beforeunload', beforeUnload);
-    return () => window.removeEventListener('beforeunload', beforeUnload);
-  }, [hasDirty, pending]);
+  const { pending, setDirty, onPending, confirmRoundChange } = useScoreNavigation('Máte neuložené body. Opravdu odejít a zahodit změny?');
   useEffect(() => {
     const fail = () => setError('Aktuální data se nepodařilo načíst. Obnovte stránku; rozepsané body si nejprve zkontrolujte.');
     const stopEvent = watchScoringEvent(eventId, (id, canWrite, eventTitle = '', epoch = 0) => {
@@ -77,15 +61,13 @@ function AdminEventScoringEvent({ eventId }: { readonly eventId: string }) {
     {eventLoaded && !snapshotId && <p>Nejprve připravte kvíz v detailu akce.</p>}
     {snapshotId && <section className="event-section">
       <label className="form-field"><span>Kolo připraveného kvízu</span><select value={roundId} disabled={pending} onChange={event => {
-        if (pendingWrite.current) return;
-        if (hasDirty && !window.confirm('Změnit kolo a zahodit neuložené body?')) return;
-        setDirty(false); setRoundId(event.target.value);
+        if (confirmRoundChange()) setRoundId(event.target.value);
       }}>{rounds.map(round => <option key={round.id} value={round.id}>{round.title}</option>)}</select></label>
       <p className="event-muted">Povoleny jsou půlbody, například 0; 2,5 nebo 2.5. Prázdné pole uložené body nemaže.</p>
-      {!scoresLoaded ? <p>Načítám uložené body…</p> : roundId && <RoundScoreForm
+      {!scoresLoaded ? <p>Načítám uložené body…</p> : roundId && <RoundScoreForm transport={{ save: saveRoundScores, history: loadHistory }}
         key={JSON.stringify([eventId, snapshotId, roundId])} eventId={eventId} snapshotId={snapshotId} scoringEpoch={scoringEpoch ?? 0} roundId={roundId} roundTitle={round?.title ?? 'Kolo'} questionCount={round?.questionCount}
         teams={teams} scores={Object.fromEntries(teams.map(team => [team.id, scores[JSON.stringify([team.id, roundId])] ?? emptyScore]))}
-        disabled={!can('event.score') || !allowed || snapshotChanged || scoringReset || !!error} onDirty={onDirty} onPending={onPending}
+        disabled={!can('event.score') || !allowed || snapshotChanged || scoringReset || !!error} onDirty={setDirty} onPending={onPending}
       />}
       {scoresLoaded && !teams.some(team => team.accepted) && <p>Akce zatím nemá přijaté týmy.</p>}
     </section>}

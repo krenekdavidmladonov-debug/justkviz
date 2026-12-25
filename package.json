@@ -85,6 +85,7 @@
     "@types/react": "^19.1.12",
     "@types/react-dom": "^19.1.9",
     "cross-env": "^10.1.0",
+    "esbuild": "0.28.2",
     "eslint": "^10.9.1",
     "firebase": "^12.2.1",
     "firebase-tools": "15.34.2",

@@ -16,18 +16,6 @@ export function subscribeLiveControl(sessionId: string, onValue: ValueHandler<Li
   }, onError);
 }
 
-export function subscribeLiveControlSlide(
-  quizId: string,
-  slideId: string,
-  onValue: ValueHandler<LiveControlSlide>,
-  onError: ErrorHandler,
-): Unsubscribe {
-  return watchPrivate<EditorSlide[]>('quizSlides', { quizId }, slides => {
-    const slide = slides.find(item => item.id === slideId);
-    onValue(slide ? mapLiveControlSlide(slide.id, { ...slide }) : null);
-  }, onError);
-}
-
 export function subscribeLiveControlSlides(
   quizId: string,
   onValue: (value: readonly LiveControlSlide[]) => void,
@@ -63,26 +51,33 @@ export function subscribeLiveControlSlides(
   return () => { stop(); clear(); };
 }
 
+const publicSession = (id: string) => doc(getFirebaseFirestore(), 'publicSessions', id);
+
 export function subscribePublicLiveState(
   sessionId: string,
   onValue: ValueHandler<PublicLiveState>,
   onError: ErrorHandler,
+  renewing = false,
 ): Unsubscribe {
-  return onSnapshot(
-    doc(getFirebaseFirestore(), 'publicSessions', sessionId),
-    { includeMetadataChanges: true },
-    (snapshot) => {
-      if (snapshot.metadata.fromCache) {
-        onError(new Error('Refusing cached projector state.'));
-        return;
-      }
+  return onSnapshot(publicSession(sessionId), { includeMetadataChanges: true }, snapshot => {
+    // Ignore the local copy during renewal without extending the deadline.
+    if (!snapshot.metadata.fromCache) {
+      renewing = false;
       onValue(snapshot.exists() ? mapPublicLiveState(snapshot.id, snapshot.data()) : null);
-    },
-    onError,
-  );
+    } else if (!renewing) onError(new Error('Refusing cached projector state.'));
+  }, onError);
+}
+
+// A media check can keep the old Listen target alive across a projector renewal.
+const mediaReads = new Map<Promise<unknown>, string>();
+
+export async function waitForMediaReads(sessionId: string) {
+  for (const [read, id] of mediaReads) if (id === sessionId) await read.catch(() => undefined);
 }
 
 export async function readPublicLiveStateFromServer(sessionId: string): Promise<PublicLiveState | null> {
-  const snapshot = await getDocFromServer(doc(getFirebaseFirestore(), 'publicSessions', sessionId));
+  const read = getDocFromServer(publicSession(sessionId));
+  mediaReads.set(read, sessionId);
+  const snapshot = await read.finally(() => mediaReads.delete(read));
   return snapshot.exists() ? mapPublicLiveState(snapshot.id, snapshot.data()) : null;
 }

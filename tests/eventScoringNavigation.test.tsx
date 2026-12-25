@@ -13,7 +13,7 @@ vi.mock('../apps/web/src/features/scoring/api', () => ({
   watchScoringEvent: vi.fn<typeof watchScoringEvent>((_id, receive) => { receive('s', true, 'Akce'); return () => undefined; }),
   watchRoster: vi.fn<typeof watchRoster>((_id, receive) => { receive([{ id: 't', name: 'Tým', accepted: true }]); return () => undefined; }),
   watchScores: vi.fn<typeof watchScores>((_id, receive) => { receive({}); return () => undefined; }),
-  saveScore: vi.fn(), saveRoundScores: vi.fn(), loadHistory: vi.fn(),
+  saveRoundScores: vi.fn(), loadHistory: vi.fn(),
 }));
 let host: HTMLDivElement, root: Root;
 let router: ReturnType<typeof createMemoryRouter>;

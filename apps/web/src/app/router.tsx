@@ -1,7 +1,6 @@
 import { loadPublicEvent } from '../features/events/publicEventRead';
 import { PrivacyPage } from '../routes/PrivacyPage';
-import { lazyAdminRoute } from './lazyAdminRoute';
-import { lazy, Suspense } from 'react';
+import { lazyAdminRoute, loadEditor } from './lazyAdminRoute';
 import { createBrowserRouter, useMatches, type RouteObject } from 'react-router-dom';
 
 import { AdminLoading } from '../routes/admin/AdminLoading';
@@ -9,15 +8,6 @@ import { NotFoundPage } from '../routes/NotFoundPage';
 import { AppLayout } from './AppLayout';
 import { RouteErrorPage } from './RouteErrorPage';
 import { QuizLoading } from '../features/quizzes/QuizLoading';
-
-const ProjectorPage = lazy(async () => {
-  const module = await import('../routes/projector/ProjectorPage');
-  return { default: module.ProjectorPage };
-});
-
-function LazyProjectorRoute() {
-  return <Suspense fallback={<section className="projector-stage projector-message"><h1>Načítám projektor…</h1></section>}><ProjectorPage /></Suspense>;
-}
 
 function PublicEventLoading() {
   return <section className="public-event-detail"><div className="event-public-state" role="status">Načítám akci…</div></section>;
@@ -39,8 +29,12 @@ function isCurrentCreationEntry(entryKey: string): boolean {
 const sessionRoutes: RouteObject[] = [
   { path: 'admin/settings/drive/callback', lazy: async () => ({ Component: (await import('../features/drive/DriveConnectionCallback')).DriveConnectionCallback }), errorElement: <RouteErrorPage /> },
   { path: 'referee/:eventId', lazy: async () => ({ Component: (await import('../routes/referee/RefereePage')).RefereePage }), errorElement: <RouteErrorPage /> },
-  { path: 'projector', element: <LazyProjectorRoute />, errorElement: <RouteErrorPage /> },
-  { path: 'projector/:sessionId', element: <LazyProjectorRoute />, errorElement: <RouteErrorPage /> },
+  {
+    path: 'projector/:sessionId?',
+    lazy: async () => ({ Component: (await import('../routes/projector/ProjectorPage')).ProjectorPage }),
+    hydrateFallbackElement: <section className="projector-stage projector-message"><h1>Načítám projektor…</h1></section>,
+    errorElement: <RouteErrorPage />,
+  },
   {
     path: 'admin',
     lazy: async () => ({ Component: (await import('../routes/admin/RequireStaff')).RequireStaff }),
@@ -48,7 +42,7 @@ const sessionRoutes: RouteObject[] = [
     HydrateFallback: AdminLoading,
     children: [
       { path: 'live/:sessionId', lazy: lazyAdminRoute(() => import('../routes/admin/LiveControlPage').then(module => module.LiveControlPage), ['event.live']) },
-      { path: 'quizzes/:quizId/edit', lazy: lazyAdminRoute(() => import('../routes/admin/QuizEditorPage').then(module => module.QuizEditorPage), ['quiz.read']) },
+      { path: 'quizzes/:quizId/edit', lazy: lazyAdminRoute(loadEditor, ['quiz.read']) },
       {
         lazy: async () => ({ Component: (await import('../app/AdminShell')).AdminShell }),
         children: [

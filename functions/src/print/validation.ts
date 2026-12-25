@@ -1,3 +1,4 @@
+import { hasUnsafeText, isObject } from '../request-fields.js';
 import { PrintCenterError } from './errors.js';
 import { PRINT_LIMITS } from './limits.js';
 import type {
@@ -11,19 +12,6 @@ import type {
 } from './types.js';
 
 const TEAM_NAME_MAX_LENGTH = 80;
-function hasUnsafeText(value: string): boolean {
-  return [...value].some((character) => {
-    const codePoint = character.codePointAt(0) ?? 0;
-    return codePoint <= 0x1f
-      || (codePoint >= 0x7f && codePoint <= 0x9f)
-      || (codePoint >= 0x202a && codePoint <= 0x202e)
-      || (codePoint >= 0x2066 && codePoint <= 0x2069);
-  });
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 const PRESENTATION_KEYS = ['layout', 'colorMode', 'showLogo', 'showInstructions'] as const;
 
@@ -76,7 +64,7 @@ function parseTeams(value: unknown): PrintTeam[] {
 
   const seen = new Set<string>();
   return value.map((entry) => {
-    if (!isRecord(entry)) {
+    if (!isObject(entry)) {
       throw new PrintCenterError(400, 'invalid-team', 'Neplatný tým.');
     }
     assertExactKeys(entry, ['id', 'name']);
@@ -85,7 +73,7 @@ function parseTeams(value: unknown): PrintTeam[] {
       throw new PrintCenterError(400, 'invalid-team-name', 'Název týmu musí být text.');
     }
     const name = entry.name.trim().normalize('NFC');
-    if (!name || name.length > TEAM_NAME_MAX_LENGTH || hasUnsafeText(name)) {
+    if (!name || name.length > TEAM_NAME_MAX_LENGTH || hasUnsafeText(name, 'team')) {
       throw new PrintCenterError(400, 'invalid-team-name', 'Název týmu není platný.');
     }
     const key = name.toLocaleLowerCase('cs-CZ');
@@ -98,7 +86,7 @@ function parseTeams(value: unknown): PrintTeam[] {
 }
 
 export function parsePrintRequestOptions(value: unknown): PrintRequestOptions {
-  if (!isRecord(value)) throw new PrintCenterError(400, 'invalid-request', 'Neplatný požadavek na PDF.');
+  if (!isObject(value)) throw new PrintCenterError(400, 'invalid-request', 'Neplatný požadavek na PDF.');
   const artifactType = parseArtifactType(value.artifactType);
   const disposition = parseDisposition(value.disposition);
   const presentation = presentationOptions(value);
@@ -119,7 +107,7 @@ export function parsePrintRequestOptions(value: unknown): PrintRequestOptions {
 }
 
 export function parsePrintOptions(value: unknown): PrintOptions {
-  if (!isRecord(value)) {
+  if (!isObject(value)) {
     throw new PrintCenterError(400, 'invalid-request', 'Neplatný požadavek na PDF.');
   }
   const artifactType = parseArtifactType(value.artifactType);
