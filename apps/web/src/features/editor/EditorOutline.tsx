@@ -125,7 +125,7 @@ export function EditorOutline({ model, selectedKey, activeDraft, disabled, disab
   function allowDrop(event: DragEvent, key: string, kind: DraggedItem['kind']) {
     if (locked || dragged.current?.kind !== kind) return;
     event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'move';
-    setDropTarget(previous => previous === key ? previous : key);
+    setDropTarget(key);
   }
   function dragAfter(event: DragEvent) {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -164,14 +164,11 @@ export function EditorOutline({ model, selectedKey, activeDraft, disabled, disab
       className={`outline-question-row ${dragging?.id === slide.id ? 'drag-source' : ''} ${dropTarget === `before:${slide.id}` ? 'drop-before' : ''} ${dropTarget === `after:${slide.id}` ? 'drop-after' : ''}`}
       onDragOver={event => {
         if (dragged.current?.id === slide.id) return;
-        const rect = event.currentTarget.getBoundingClientRect();
-        allowDrop(event, `${event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'}:${slide.id}`, 'question');
+        allowDrop(event, `${dragAfter(event) ? 'after' : 'before'}:${slide.id}`, 'question');
       }} onDrop={event => {
         if (dragged.current?.kind !== 'question') return;
         event.preventDefault(); event.stopPropagation();
-        const rect = event.currentTarget.getBoundingClientRect();
-        const beforeId = event.clientY < rect.top + rect.height / 2 ? slide.id : round.questions[index + 1]?.slide.id;
-        void move(dragged.current, slide.roundId, beforeId);
+        void move(dragged.current, slide.roundId, dragAfter(event) ? round.questions[index + 1]?.slide.id : slide.id);
       }}>
       <button type="button" className="outline-drag-handle" draggable={!locked} disabled={locked}
         aria-label={`Přetáhnout otázku ${number}`} title={locked ? lockedReason : 'Přetáhnout otázku. Bez myši otevřete nabídku Další akce.'}
@@ -222,16 +219,12 @@ export function EditorOutline({ model, selectedKey, activeDraft, disabled, disab
             onDragOver={event => {
               if (round.id === 'roundless') return;
               if (dragged.current?.kind === 'question') allowDrop(event, `end:${round.id}`, 'question');
-              else if (dragged.current?.id !== round.id) {
-                const rect = event.currentTarget.getBoundingClientRect();
-                allowDrop(event, `round-${event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'}:${round.id}`, 'round');
-              }
+              else if (dragged.current?.id !== round.id) allowDrop(event, `round-${dragAfter(event) ? 'after' : 'before'}:${round.id}`, 'round');
             }} onDrop={event => {
               if (!dragged.current || dragged.current.kind === 'announcement' || round.id === 'roundless') return;
               event.preventDefault(); event.stopPropagation();
               if (dragged.current.kind === 'question') { void move(dragged.current, round.id); return; }
-              const rect = event.currentTarget.getBoundingClientRect();
-              void move(dragged.current, undefined, event.clientY < rect.top + rect.height / 2 ? round.id : rounds[roundIndex + 1]?.id);
+              void move(dragged.current, undefined, dragAfter(event) ? rounds[roundIndex + 1]?.id : round.id);
             }}>
             {round.id !== 'roundless' && onMoveRound && <button type="button" className="outline-drag-handle" draggable={!locked} disabled={locked}
               aria-label={`Přetáhnout kolo ${round.title}`} title={locked ? lockedReason : 'Přetáhnout kolo. Bez myši otevřete nabídku Další akce.'}

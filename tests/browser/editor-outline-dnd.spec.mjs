@@ -162,16 +162,28 @@ test('standalone announcement can be dragged between questions and back between 
   } finally { await f.identity.dispose(); }
 });
 
-test('interrupted cross-round drag reloads persisted order and keeps the editor usable', async ({ page }) => {
-  const f = await fixture(page); let failed = false;
-  try {
-    await secondRound(f); await page.setViewportSize({ width:1600,height:1200 }); await page.reload(); await openRounds(page);
-    await page.route('**/reorderQuizQuestion', async route => {
-      if (route.request().method() === 'POST' && !failed) { failed=true; return route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:{status:'UNAVAILABLE',message:'Synthetic interruption'}})}); }
-      return route.continue();
-    });
-    await dragBefore(page,'a','c'); await expect(page.locator('.round-editor-error')).toContainText('Přesun nebyl dokončen');
-    await expect.poll(() => order(page)).toEqual(['b','c','d','a']);
-    await dragBefore(page,'a','c'); await expect.poll(() => order(page)).toEqual(['b','a','c','d']);
-  } finally { await f.identity.dispose(); }
-});
+for (const committed of [false, true]) {
+  test(`cross-round drag recovers after ${committed ? 'a lost response' : 'a rejected write'}`, async ({ page }) => {
+    const f = await fixture(page);
+    try {
+      await secondRound(f); await page.setViewportSize({ width: 1600, height: 1200 }); await page.reload(); await openRounds(page);
+      let writes = 0;
+      await page.route(/\/(reorderQuizQuestion|moveQuizQuestionToRound)$/u, async route => {
+        if (route.request().method() !== 'POST' || ++writes > 1) return route.continue();
+        if (committed) expect((await route.fetch()).ok()).toBe(true);
+        await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: { status: 'UNAVAILABLE', message: 'Synthetic interruption' } }) });
+      });
+      await dragBefore(page, 'a', 'c');
+      await expect(page.locator('.round-editor-error')).toContainText('Přesun se nepotvrdil');
+      await expect.poll(() => order(page)).toEqual(committed ? ['b','a','c','d'] : ['a','b','c','d']);
+      expect((await f.root.get()).get('revision')).toBe(committed ? 1 : 0);
+      expect((await f.root.collection('slides').doc('a').get()).get('roundId')).toBe(committed ? 'round2' : 'round');
+      expect(writes).toBe(1);
+      await dragBefore(page, 'a', 'c');
+      await expect.poll(() => order(page)).toEqual(['b','a','c','d']);
+      await expect(handle(page, 'a')).toHaveAttribute('draggable', 'true');
+      expect((await f.root.get()).get('revision')).toBe(1);
+      expect(writes).toBe(committed ? 1 : 2);
+    } finally { await f.identity.dispose(); }
+  });
+}

@@ -839,29 +839,22 @@ export const deleteQuizSlide = quizMutation('deleteQuizSlide', (payload, actor, 
   });
 });
 
-function moveOneStep(slides: readonly StoredEditorSlide[], slideId: string, direction: -1 | 1, kind: 'slide' | 'question') {
+function reorder(slides: readonly StoredEditorSlide[], slideId: string, move: ReturnType<typeof requestedSlideMove>, kind: 'slide' | 'question') {
+  if ('beforeSlideId' in move) return moveSlidesBefore(slides, slideId, move.beforeSlideId, move.moveRound);
   const { index, slide } = requireSlide(slides, slideId, kind);
-  const roundId = slideRoundId(slide);
-  for (let i = index + direction; i >= 0 && i < slides.length; i += direction) {
-    const target = slides[i];
-    if (!target) throw new QuizEditorError('failed-precondition', 'Slide order is malformed.');
-    if (kind === 'question' && (target.data.isQuestion !== true || slideRoundId(target) !== roundId)) continue;
-    const reordered = [...slides];
-    reordered[index] = target;
-    reordered[i] = slide;
-    return reordered;
-  }
-  throw new QuizEditorError('invalid-argument', kind === 'question'
+  const target = index + move.direction;
+  if (!slides[target]) throw new QuizEditorError('invalid-argument', kind === 'question'
     ? 'Question cannot move outside its round.' : 'Slide cannot move outside the quiz.');
+  const updated = [...slides];
+  [updated[index], updated[target]] = [slides[target], slide];
+  return updated;
 }
 
 export const moveQuizSlide = quizMutation('moveQuizSlide', (payload, actor, quizId, revision) => {
   const slideId = requiredId(payload, 'slideId');
   const move = requestedSlideMove(payload);
   return editQuiz(quizId, revision, (transaction, state) => {
-    const updated = 'beforeSlideId' in move
-      ? moveSlidesBefore(state.slides, slideId, move.beforeSlideId, move.moveRound)
-      : moveOneStep(state.slides, slideId, move.direction, 'slide');
+    const updated = reorder(state.slides, slideId, move, 'slide');
     return writeQuizState(transaction, state, updated, actor, slideId);
   });
 });
@@ -871,15 +864,6 @@ export const updateQuizRound = quizMutation('updateQuizRound', (payload, actor, 
   return editQuiz(quizId, revision, (transaction, state) => {
     const [first] = requireRound(state.slides, rename.id);
     return writeQuizState(transaction, state, state.slides, actor, first?.id, { rename });
-  });
-});
-
-export const reorderQuizQuestion = quizMutation('reorderQuizQuestion', (payload, actor, quizId, revision) => {
-  const slideId = requiredId(payload, 'slideId');
-  const direction = requestedDirection(payload);
-  return editQuiz(quizId, revision, (transaction, state) => {
-    const updated = moveOneStep(state.slides, slideId, direction, 'question');
-    return writeQuizState(transaction, state, updated, actor, slideId, { rearranged: true });
   });
 });
 
@@ -893,19 +877,49 @@ function insertQuestionsInRound(slides: StoredEditorSlide[], roundId: string, qu
   })));
 }
 
-export const moveQuizQuestionToRound = quizMutation('moveQuizQuestionToRound', (payload, actor, quizId, revision) => {
-  const slideId = requiredId(payload, 'slideId');
-  const targetRoundId = requiredId(payload, 'targetRoundId');
-  return editQuiz(quizId, revision, async (transaction, state) => {
-    const { slide: current } = requireSlide(state.slides, slideId, 'question');
-    if (slideRoundId(current) === targetRoundId) throw new QuizEditorError('invalid-argument', 'Question is already in this round.');
-    const without = state.slides.filter(slide => slide.id !== slideId);
-    insertQuestionsInRound(without, targetRoundId, [current]);
-    const result = await writeQuizState(transaction, state, without, actor, slideId, { rearranged: true });
-    removeFromRound(transaction, state, current, without);
-    return result;
+// Replace just the occupied slots so interleaved announcements keep their positions.
+function replaceSlots(slides: readonly StoredEditorSlide[], ordered: readonly StoredEditorSlide[]) {
+  const members = new Set(ordered);
+  let index = 0;
+  return slides.map(item => members.has(item) ? ordered[index++]! : item);
+}
+
+function questionMove(name: 'reorderQuizQuestion' | 'moveQuizQuestionToRound') {
+  return quizMutation(name, (payload, actor, quizId, revision) => {
+    const slideId = requiredId(payload, 'slideId');
+    const move = name === 'reorderQuizQuestion' ? requestedSlideMove(payload) : undefined;
+    const target = !move || payload.targetRoundId !== undefined ? requiredId(payload, 'targetRoundId') : undefined;
+    if (payload.moveRound !== undefined || (target && payload.direction !== undefined) || (!move && payload.beforeSlideId !== undefined)) {
+      throw new QuizEditorError('invalid-argument', 'Invalid question move.');
+    }
+    return editQuiz(quizId, revision, async (transaction, state) => {
+      const { slide } = requireSlide(state.slides, slideId, 'question');
+      if (target && target === slideRoundId(slide)) throw new QuizEditorError('invalid-argument', 'Question is already in this round.');
+      let slides = target ? state.slides.filter(item => item !== slide) : [...state.slides];
+      if (target) insertQuestionsInRound(slides, target, [slide]);
+      if (move) {
+        const roundId = target ?? slideRoundId(slide);
+        const questions = slides.filter(item => item.data.isQuestion === true && slideRoundId(item) === roundId);
+        const ordered = reorder(questions, slideId, move, 'question');
+        const updated = replaceSlots(slides, ordered);
+        // Conflicting legacy titles were resolved after the transfer or the first adjacent swap.
+        if (roundId && 'beforeSlideId' in move && questions.some(q => q.data.roundTitle !== questions[0]!.data.roundTitle)) {
+          const delta = ordered.indexOf(slide) - questions.indexOf(slide);
+          const first = target || !delta ? slides
+            : replaceSlots(slides, reorder(questions, slideId, { direction: delta < 0 ? -1 : 1 }, 'question'));
+          const normalized = new Map(prepareSlides(first).slides.map(item => [item.id, item]));
+          slides = updated.map(item => normalized.get(item.id)!);
+        } else slides = updated;
+      }
+      const result = await writeQuizState(transaction, state, slides, actor, slideId, { rearranged: true });
+      if (target) removeFromRound(transaction, state, slide, slides);
+      return result;
+    });
   });
-});
+}
+
+export const reorderQuizQuestion = questionMove('reorderQuizQuestion');
+export const moveQuizQuestionToRound = questionMove('moveQuizQuestionToRound');
 
 export const duplicateQuizRound = quizMutation('duplicateQuizRound', (payload, actor, quizId, revision) => {
   const roundId = requiredId(payload, 'roundId');
@@ -939,9 +953,7 @@ export const moveQuizRound = quizMutation('moveQuizRound', (payload, actor, quiz
     const target = selected && ordered[ordered.indexOf(selected) + direction];
     if (!selected || !target) throw new QuizEditorError('invalid-argument', 'Round cannot move further.');
     const replacement = direction === -1 ? [...selected, ...target] : [...target, ...selected];
-    const involved = new Set(replacement);
-    let replacementIndex = 0;
-    const reordered = state.slides.map((slide) => involved.has(slide) ? replacement[replacementIndex++]! : slide);
+    const reordered = replaceSlots(state.slides, replacement);
     return writeQuizState(transaction, state, reordered, actor, selected[0]?.id);
   });
 });

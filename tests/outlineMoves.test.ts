@@ -6,13 +6,11 @@ import { EditorOutline } from '../apps/web/src/features/editor/EditorOutline';
 import { buildSemanticQuizModel } from '../apps/web/src/features/editor/semanticModel';
 import type { EditorQuiz } from '../apps/web/src/features/editor/types';
 import { moveOutlineQuestion, moveOutlineRound } from '../apps/web/src/features/editor/outlineMoves';
-import { moveQuizQuestionToRound, moveQuizRound, reorderQuizQuestion } from '../apps/web/src/features/editor/editorApi';
-vi.mock('../apps/web/src/features/editor/editorApi', () => ({ moveQuizQuestionToRound: vi.fn(), moveQuizRound: vi.fn(), reorderQuizQuestion: vi.fn() }));
+import { moveQuizRound, reorderQuizQuestion } from '../apps/web/src/features/editor/editorApi';
+vi.mock('../apps/web/src/features/editor/editorApi', () => ({ moveQuizRound: vi.fn(), reorderQuizQuestion: vi.fn() }));
 const quiz: EditorQuiz = { id: 'quiz', title: 'Quiz', description: '', slideCount: 4, questionCount: 4, roundCount: 2, revision: 7, slides: ['a', 'b', 'c', 'd'].map((id, i) => ({ id, isQuestion: true, roundId: i < 2 ? 'r1' : 'r2', position: i + 1, kind: 'free', storedKind: 'free', text: id, title: '', options: [], correctAnswer: '', moderatorNote: '', media: [], hasLegacyData: false, presentation: { videoStart: null, videoEnd: null, audioTrigger: null, backgroundOverlay: null, answerOverlay: null, sourceQuestionNumber: null }, backgroundImage: '', questionImage: '', answerImage: '', mediaSource: '', backgroundOverlay: null, clipStartSeconds: null, clipEndSeconds: null })) };
 beforeEach(() => {
   vi.resetAllMocks();
-  vi.mocked(moveQuizQuestionToRound).mockImplementation((_quiz, revision) => Promise.resolve({ quizId: 'quiz', revision: revision + 1, slideCount: 4, questionCount: 4, roundCount: 2 }));
-  vi.mocked(reorderQuizQuestion).mockImplementation((_quiz, revision) => Promise.resolve({ quizId: 'quiz', revision: revision + 1, slideCount: 4, questionCount: 4, roundCount: 2 }));
   vi.mocked(moveQuizRound).mockImplementation((_quiz, revision) => Promise.resolve({ quizId: 'quiz', revision: revision + 1, slideCount: 4, questionCount: 4, roundCount: 2 }));
 });
 it('moves a whole round to its destination with acknowledged revisions', async () => {
@@ -37,29 +35,35 @@ it('rejects stale round targets before writing and stops after the first failed 
   await expect(moveOutlineRound(quiz, 'r2', 'r1')).rejects.toThrow('revision conflict');
   expect(moveQuizRound).toHaveBeenCalledTimes(1);
 });
-it('moves across rounds and positions with successive acknowledged revisions', async () => {
-  await moveOutlineQuestion(quiz, 'a', 'r2', 'c');
-  expect(moveQuizQuestionToRound).toHaveBeenCalledWith('quiz', 7, 'a', 'r2');
-  expect(vi.mocked(reorderQuizQuestion).mock.calls).toEqual([['quiz', 8, 'a', -1], ['quiz', 9, 'a', -1]]);
+it('moves from last to first within a round in a single request', async () => {
+  const slides = quiz.slides.map(slide => ({ ...slide, roundId: 'r1' }));
+  await moveOutlineQuestion({ ...quiz, slides }, 'd', 'r1', 'a');
+  expect(vi.mocked(reorderQuizQuestion).mock.calls).toEqual([['quiz', 7, 'd', { beforeSlideId: 'a' }]]);
 });
-it('stops a multi-step move when the editor closes during the first write', async () => {
+it('sends one anchored move across rounds at the original revision', async () => {
+  await moveOutlineQuestion(quiz, 'a', 'r2', 'c');
+  expect(vi.mocked(reorderQuizQuestion).mock.calls).toEqual([['quiz', 7, 'a', { targetRoundId: 'r2', beforeSlideId: 'c' }]]);
+});
+it('does not send a cancelled move or repeat an in-flight write when closing', async () => {
   const controller = new AbortController();
   const move = moveOutlineQuestion(quiz, 'a', 'r2', 'c', controller.signal);
   controller.abort();
   await expect(move).rejects.toMatchObject({ name: 'AbortError' });
-  expect(moveQuizQuestionToRound).toHaveBeenCalledOnce();
-  expect(reorderQuizQuestion).not.toHaveBeenCalled();
+  await expect(moveOutlineQuestion(quiz, 'a', 'r2', 'c', controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(reorderQuizQuestion).toHaveBeenCalledOnce();
 });
-it('moves down within a round and does not write for unchanged position', async () => {
-  await moveOutlineQuestion(quiz, 'a', 'r1', 'b'); expect(reorderQuizQuestion).not.toHaveBeenCalled();
-  await moveOutlineQuestion(quiz, 'a', 'r1'); expect(reorderQuizQuestion).toHaveBeenCalledWith('quiz', 7, 'a', 1);
+it('skips unchanged positions and targets the end of the round explicitly', async () => {
+  await moveOutlineQuestion(quiz, 'a', 'r1', 'b');
+  await moveOutlineQuestion(quiz, 'b', 'r1');
+  await moveOutlineQuestion(quiz, 'a', 'r1');
+  expect(vi.mocked(reorderQuizQuestion).mock.calls).toEqual([['quiz', 7, 'a', { beforeSlideId: null }]]);
 });
-it('stops at the first failed revision and rejects an unknown target before writing', async () => {
+it('rejects unknown anchors and never retries a revision conflict', async () => {
   await expect(moveOutlineQuestion(quiz, 'a', 'r2', 'missing')).rejects.toThrow();
-  expect(moveQuizQuestionToRound).not.toHaveBeenCalled();
+  expect(reorderQuizQuestion).not.toHaveBeenCalled();
   vi.mocked(reorderQuizQuestion).mockRejectedValueOnce(new Error('revision conflict'));
   await expect(moveOutlineQuestion(quiz, 'a', 'r2', 'c')).rejects.toThrow('revision conflict');
-  expect(reorderQuizQuestion).toHaveBeenCalledTimes(1);
+  expect(reorderQuizQuestion).toHaveBeenCalledOnce();
 });
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });

@@ -590,7 +590,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
 
   async function mutate(
     action: (current: EditorQuiz, signal: AbortSignal) => Promise<{ readonly selectedSlideId?: string } | void>,
-    { key = selectedKey, save = false, move }: { key?: string; save?: boolean; move?: 'question' | 'round' | 'announcement' } = {},
+    { key = selectedKey, save = false, move }: { key?: string; save?: boolean; move?: 'slide' | 'round' } = {},
   ): Promise<boolean> {
     if (quiz === null || editingDisabled || (dirty && !save) || isBusy()) return false;
     const current = dirty ? await saveAll() : quiz;
@@ -604,7 +604,7 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
         const result = await action(current, signal);
         if (!move) selectedSlideId = result?.selectedSlideId;
       } catch (error) {
-        // A move may commit several steps. A lost response can also hide a completed copy or deletion.
+        // A round move may commit several steps. A lost response can also hide a completed copy or deletion.
         const code = (error as { code?: string })?.code;
         if (!move && !['functions/internal', 'functions/unavailable', 'functions/deadline-exceeded', 'functions/unknown'].includes(code ?? '')) {
           setError(safeErrorMessage(error));
@@ -613,7 +613,6 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
         }
         const reason = safeErrorMessage(error);
         if (move === 'round') failure = 'Přesun kola nebyl dokončen. Zobrazené pořadí odpovídá uloženým změnám. ' + reason;
-        else if (move === 'question') failure = 'Přesun nebyl dokončen. Některé kroky už mohou být uložené. ' + reason;
         else if (move) failure = 'Přesun se nepotvrdil. Zobrazené pořadí je aktuální. ' + reason;
         else failure = 'Potvrzení změny nedorazilo. Editor zobrazuje aktuální uloženou verzi kvízu.';
       }
@@ -844,9 +843,9 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
           disabled={structuralDisabled}
           creationDisabled={actionsDisabled}
           disabledReason={readOnly ? 'Máte oprávnění pouze ke čtení.' : structureRefreshPending ? 'Nejprve načtěte aktuální pořadí.' : uploading ? 'Nejdříve dokončete nahrávání média.' : saving ? 'Právě ukládám změny…' : 'Pro přesouvání nejprve uložte nebo zahoďte rozepsané změny.'}
-          onMove={(id, roundId, beforeId) => mutate((current, signal) => moveOutlineQuestion(current, id, roundId, beforeId, signal), { key: `slide:${id}`, move: 'question' })}
+          onMove={(id, roundId, beforeId) => mutate((current, signal) => moveOutlineQuestion(current, id, roundId, beforeId, signal), { key: `slide:${id}`, move: 'slide' })}
           onMoveRound={(id, beforeId) => mutate((current, signal) => moveOutlineRound(current, id, beforeId, signal), { key: `round:${id}`, move: 'round' })}
-          onMoveSlide={(id, beforeId) => mutate(quizAction(editorApi.moveProgramSlide, id, beforeId), { key: `slide:${id}`, move: 'announcement' })}
+          onMoveSlide={(id, beforeId) => mutate(quizAction(editorApi.moveProgramSlide, id, beforeId), { key: `slide:${id}`, move: 'slide' })}
           deleteDisabled={deletionDisabled}
           questionDeleteDisabled={deletionDisabled || quiz.slideCount <= 1}
           deleteDisabledReason={deletionReason}
@@ -909,13 +908,13 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
               </div>
               {!isLocalQuestion && selectedRound !== undefined && (
                 <details className="editor-extra" data-preflight-field="order"><summary>Duplikovat nebo přesunout otázku</summary><div className="semantic-actions question-actions">
-                  <button type="button" className="secondary-button" disabled={structuralDisabled || questionNumber === 1} onClick={() => void mutate(quizAction(editorApi.reorderQuizQuestion, draft.id, -1), { move: 'question' })}>Posunout nahoru</button>
-                  <button type="button" className="secondary-button" disabled={structuralDisabled || questionNumber === selectedRound.questions.length} onClick={() => void mutate(quizAction(editorApi.reorderQuizQuestion, draft.id, 1), { move: 'question' })}>Posunout dolů</button>
+                  <button type="button" className="secondary-button" disabled={structuralDisabled || questionNumber === 1} onClick={() => void mutate(quizAction(editorApi.reorderQuizQuestion, draft.id, -1), { move: 'slide' })}>Posunout nahoru</button>
+                  <button type="button" className="secondary-button" disabled={structuralDisabled || questionNumber === selectedRound.questions.length} onClick={() => void mutate(quizAction(editorApi.reorderQuizQuestion, draft.id, 1), { move: 'slide' })}>Posunout dolů</button>
                   <button type="button" className="secondary-button" disabled={structuralDisabled} onClick={() => void mutate(quizAction(editorApi.duplicateQuizSlide, draft.id))}>Duplikovat</button>
                   {targetRounds.length > 0 && (
                     <label className="move-to-round">Přesunout do kola
                       <select aria-label="Přesunout do kola" disabled={structuralDisabled} defaultValue="" onChange={(event) => {
-                        if (event.target.value !== '') void mutate(quizAction(editorApi.moveQuizQuestionToRound, draft.id, event.target.value), { move: 'question' });
+                        if (event.target.value !== '') void mutate(quizAction(editorApi.moveQuizQuestionToRound, draft.id, event.target.value), { move: 'slide' });
                       }}>
                         <option value="" disabled>Vyberte…</option>
                         {targetRounds.map((round) => <option key={round.id} value={round.id}>{round.position}. kolo – {round.title}</option>)}
@@ -937,8 +936,8 @@ function QuizEditorQuiz({ quizId }: { readonly quizId: string | undefined }) {
           {draft?.isQuestion && answersReadable && <EditorDisclosure key={`answer-design:${selectedKey}`} title="Vzhled odhalené odpovědi" busy={uploading}>{() => <SlideDesignFields lockLayout scope="answer" value={draft.answerDesign ?? {}} inherited={resolveSlideDesign(legacySlideDesign(draft), inheritedDesign, draft.design)} disabled={actionsDisabled || !can('quiz.answers.edit')} onChange={value => changeDraft({ ...draft, answerDesign: value })} />}</EditorDisclosure>}
           {draft !== null && !draft.isQuestion && ['info', 'end', 'title', 'thank-you'].includes(draft.kind) && !pendingCreate && <div className="semantic-actions">
             {draft.kind !== 'thank-you' && <button type="button" className="secondary-button" disabled={structuralDisabled} onClick={() => void mutate(quizAction(editorApi.duplicateQuizSlide, draft.id))}>Duplikovat slide</button>}
-              <button type="button" className="secondary-button" disabled={structuralDisabled || draft.position <= 1} onClick={() => void mutate(quizAction(editorApi.moveQuizSlide, draft.id, -1), { move: 'announcement' })}>Posunout před předchozí slide</button>
-              <button type="button" className="secondary-button" disabled={structuralDisabled || draft.position >= quiz.slideCount} onClick={() => void mutate(quizAction(editorApi.moveQuizSlide, draft.id, 1), { move: 'announcement' })}>Posunout za následující slide</button>
+              <button type="button" className="secondary-button" disabled={structuralDisabled || draft.position <= 1} onClick={() => void mutate(quizAction(editorApi.moveQuizSlide, draft.id, -1), { move: 'slide' })}>Posunout před předchozí slide</button>
+              <button type="button" className="secondary-button" disabled={structuralDisabled || draft.position >= quiz.slideCount} onClick={() => void mutate(quizAction(editorApi.moveQuizSlide, draft.id, 1), { move: 'slide' })}>Posunout za následující slide</button>
             <button type="button" className="danger-button" disabled={structuralDisabled || !can('quiz.delete') || (quiz.slideCount <= 1 && draft.kind !== 'thank-you')} onClick={() => {
               if (window.confirm(draft.kind === 'thank-you' ? 'Odstranit poděkování před vyhlášením?' : 'Odstranit tento informační slide?')) {
                 void mutate(quizAction(editorApi.deleteQuizSlide, draft.id), { key: draft.kind === 'thank-you' ? 'quiz' : selectedKey });

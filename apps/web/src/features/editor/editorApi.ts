@@ -83,8 +83,9 @@ export const moveProgramSlide = (quizId: string, expectedRevision: number, slide
   invoke('moveQuizSlide', { quizId, slideId, beforeSlideId, expectedRevision });
 export const updateQuizRound = (quizId: string, expectedRevision: number, roundId: string, title: string) =>
   invoke('updateQuizRound', { quizId, roundId, title, expectedRevision });
-export const reorderQuizQuestion = (quizId: string, expectedRevision: number, slideId: string, direction: -1 | 1) =>
-  invoke('reorderQuizQuestion', { quizId, slideId, direction, expectedRevision });
+type QuestionMove = -1 | 1 | { beforeSlideId: string | null; targetRoundId?: string };
+export const reorderQuizQuestion = (quizId: string, expectedRevision: number, slideId: string, move: QuestionMove) =>
+  invoke('reorderQuizQuestion', { quizId, slideId, expectedRevision, ...(typeof move === 'number' ? { direction: move } : move) });
 export const moveQuizQuestionToRound = (quizId: string, expectedRevision: number, slideId: string, targetRoundId: string) =>
   invoke('moveQuizQuestionToRound', { quizId, slideId, targetRoundId, expectedRevision });
 export const duplicateQuizRound = (quizId: string, expectedRevision: number, roundId: string) =>

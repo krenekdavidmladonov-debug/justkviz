@@ -496,6 +496,14 @@ async function run() {
   assert.equal((await getDoc(slideRef('slide-001'))).data().kind, 'intro');
   await assertRoundTitleConsistency('live-round', 'Přejmenované syntetické kolo');
 
+  const drag = { quizId, slideId: 'slide-002', expectedRevision: 9 };
+  for (const beforeSlideId of [createdQuestion.selectedSlideId, 'slide-001', 'missing']) {
+    await expectFunctionError(() => invoke('reorderQuizQuestion', { ...drag, beforeSlideId }), 'functions/not-found');
+  }
+  for (const fields of [{ direction: 1, targetRoundId: roundHeader.roundId }, { beforeSlideId: drag.slideId }]) {
+    await expectFunctionError(() => invoke('reorderQuizQuestion', { ...drag, ...fields }), 'functions/invalid-argument');
+  }
+  assert.equal((await getDocFromServer(quizRef)).data().revision, drag.expectedRevision);
   const otherQuestion = adminDb.doc(derivedQuestion.ref.path);
   await otherQuestion.delete();
   const reorderedQuestion = await invoke('reorderQuizQuestion', {
@@ -762,6 +770,24 @@ async function run() {
     assert.equal(updated[index].data().roundId, roundId);
     assert.equal(updated[index + 1].id, beforeId);
   }
+
+  // A long drag in a headerless import must resolve conflicting titles like the first adjacent swap.
+  const legacy = await seedEmptyQuiz(adminDb, 'Původní kolo bez úvodu');
+  const legacyRoot = adminDb.doc(`quizzes/${legacy.quizId}`);
+  const stream = legacyRoot.collection('slides');
+  await legacyRoot.update({ slideCount: 4, roundCount: 1, questionCount: 3 });
+  for (const [i, id] of ['a', 'info', 'b', 'c'].entries()) {
+    await stream.doc(id).set(editorSlide({ position: i + 1, roundId: 'r', roundTitle: id,
+      kind: id === 'info' ? 'info' : 'free', isQuestion: id !== 'info' }));
+  }
+  const first = await invoke('reorderQuizQuestion', { quizId: legacy.quizId, expectedRevision: legacy.revision, slideId: 'c', beforeSlideId: 'a' });
+  assert.equal(first.revision, 1);
+  const ordered = (await stream.orderBy('position').get()).docs;
+  assert.deepEqual(ordered.map(item => item.id), ['c', 'info', 'a', 'b']);
+  assert.ok(ordered.every(item => item.get('roundTitle') === 'a'));
+  const last = await invoke('reorderQuizQuestion', { quizId: legacy.quizId, expectedRevision: 1, slideId: 'c', beforeSlideId: null });
+  assert.equal(last.revision, 2);
+  assert.deepEqual((await stream.orderBy('position').get()).docs.map(item => item.id), ['a', 'info', 'b', 'c']);
 
   const recapQuiz = await seedEmptyQuiz(adminDb, 'Začátek rekapitulací');
   const firstRecap = { quizId: recapQuiz.quizId, expectedRevision: recapQuiz.revision, position: 1, scope: 'first-round',
